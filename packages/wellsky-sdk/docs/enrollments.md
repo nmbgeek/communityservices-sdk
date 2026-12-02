@@ -446,6 +446,10 @@ Retries can verify an earlier entry, addition or exit after later household chan
 
 See the [typed lifecycle example](../examples/household-lifecycle-workflow.mts) and [sandbox verification](capabilities.md).
 
+### Identify roles on concurrent Coordinated Entry enrollments
+
+If a client has several open Coordinated Entry enrollments, identify the relevant member enrollment ID and read the Entry assessment at that enrollment's original effective time. Use its `HUD_RELATIONTOHOH` option to establish the client's role on that Entry. The Household tab can show a different relationship, and an undated assessment read can show an answer from a later enrollment. If the available evidence cannot distinguish two Entries, resolve the target before submitting an attachment, date change, or review.
+
 ### Member-date preflight and recovery
 
 SDK 0.10.0 accepts all nine UI Entry/Exit types in `createMemberEntryDatePort`, using the same exported `entryExitTypes` contract as the workflow. The port still sends only `{projectStartDate}` in its date update; changing the type is not part of that request. Existing cohort members may already be exited; only the target must remain open, and every other member's dates and exit metadata must remain unchanged.

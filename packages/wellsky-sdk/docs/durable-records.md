@@ -113,6 +113,12 @@ const reused = await households.create({
 
 This mode ignores Household Type and Household tab relationship labels. It requires one household with the requested head and members covered by unambiguous intervals at their supplied dates and at selection. The helper rereads the selected household and records the choice in the journal. It leaves the Household tab untouched. `HOUSEHOLD_REUSE_NOT_FOUND› means no household met the selection criteria. Multiple eligible households or ambiguous membership data raise `HOUSEHOLD_MEMBERSHIP_AMBIGUOUS›.
 
+### Rejoin a former household member
+
+When the target household contains an ended membership for a returning client, open **Manage Household → Previous Household Members → Re-join Household** in WellSky. Confirm the client, household, and ended membership before saving. Read the household afterward and verify the prior membership periods and exactly one new open period. If the result of saving is unclear, reconcile the membership periods before taking another action.
+
+A training comparison found that a standard household update carrying both intervals changed the old interval. The native Re-join action preserved the old interval and created a separate one. The SDK's `addMembers` currently stops when it encounters an ended membership for the target client.
+
 ### Create a separate household
 
 When staff authorize a separate roster, call `households.create(input, {createSeparateHousehold: true})› with its own stable source key and just the relevant members. A new household can have the same members as an existing household. Supply the Household Type, the head's `Self› label, and the other Household tab labels required for creation. Enter the enrollment assessment answers separately. Without this option, default creation can reuse an exact pre-existing roster.
