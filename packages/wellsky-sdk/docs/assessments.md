@@ -203,6 +203,19 @@ On November 2, 2026, sandbox mobile updates that sent only the end-date cell kep
 
 An October 22, 2026 sandbox probe confirmed that an existing recordset could be end-dated in place and retained the same ID. Application policy decides when historical records should end or be replaced; the SDK verifies the requested operation.
 
+### Replace a row when provider visibility matters
+
+When a replacement needs the visibility of a standard assessment or enrollment answer, **create it through that standard endpoint and use mobile only to deactivate the original**. Choose the standard route and provider context that normally gives staff the intended access. The replacement gets a new `recordset_id`. If you need to keep the original ID and its history, use the in-place end-date procedure above.
+
+1. Read the original row and its neighbors with `client.assessments.get`. Record the client, assessment, parent question, original row ID, existing row IDs and stored answers. Confirm that the original is also identifiable in the mobile read. Keep this evidence with the operation so a retry can identify a replacement created earlier.
+2. Append one complete replacement with the original start date, the intended end date and all other answers. For a standalone assessment, use `client.assessments.create` at the intended effective time. For an existing Entry, use `client.enrollments.updateEntryAssessment` with its `enrollment_id`. Encode a new row with `encodeNewSubassessmentRow` and the standard endpoint's lookup labels. Supply the assessment's required answers, preserving their values. Reserve `createEntryAssessment` for opening an enrollment. Repeating it in training opened a second enrollment.
+3. Read the assessment again. Identify exactly one new row ID, compare its dates and every other answer, and confirm the original and neighboring rows still match the first read. For an Entry, also read the enrollment assessment. Check access under the intended provider before deactivating the original when sharing matters. A read under the writing account cannot establish what another provider sees.
+4. Save the verified replacement ID. In a separate `client.assessmentsMobile.addAnswer` call for the same client, assessment and parent question, send only the original row for deactivation. Its entry in `subAssessmentQuestionAnswers` is `{ recordset_id: originalId, isDeleted: true, subAssessments: [] }`. Read again to confirm the original is gone, the replacement is intact and the neighbors are unchanged.
+
+The two writes can succeed independently. After a timeout or interruption, reread before sending either write. If the verified replacement already exists, reuse its ID. If the original is already gone and that replacement verifies, the operation is complete. If either identity, the saved values, or the read itself is uncertain, stop for reconciliation and leave the remaining rows alone.
+
+On December 2, 2026, training tests covered disability, monthly income and non-cash benefits. Standalone assessment CREATE and enrollment Entry UPDATE each appended a dated row and left the original open. After standalone CREATE followed by mobile deactivation, standard reads showed the replacement and neighboring rows. The original ID disappeared even from the read dated before deactivation. These checks verified the stored rows under the writing account. Cross-provider sharing and reporting were outside the test.
+
 ## Current Living Situation history
 
 The [contact recorder](current-living-situation.md) retains one row per meaningful contact, with program-entry start, contact information date, actual living-situation answer, and an open end. The complete-enrollment scalar is not the contact history. Optional Verified By may identify the recording program using its discovered question representation.
