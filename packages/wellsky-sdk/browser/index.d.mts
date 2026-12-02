@@ -111,3 +111,5 @@ export {resolveUiConnection} from './connection.mjs';
 export type {UiConnection,UiConnectionOptions} from './connection.mjs';
 
 export * from './race-ethnicity.mjs';
+
+export * from './business-objects.mjs';

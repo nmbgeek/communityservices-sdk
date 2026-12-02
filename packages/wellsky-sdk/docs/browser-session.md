@@ -156,3 +156,13 @@ This behavior applies to SDK helpers using the managed page lock. A raw Playwrig
 Sandbox REST enrollment-list and complete-enrollment reads returned HTTP 400 with `42703: column v.entry_date_effective does not exist` after household attachment. This occurred after both an ordinary UI save and a direct RPC replay. The replay fixture reproduced it before its interim was created. Fresh UI/GWT reads confirmed the stored enrollment and reviews.
 
 This indicates a server query/schema problem in the observed grouped-enrollment read path. A schema/version mismatch is a possible explanation, not a confirmed root cause. It is distinct from the verification-date cutoff issue. The client cannot repair the server column/view, and changing record dates or repeating creation is not a workaround. Consumers relying on those REST reads need a verified GWT read path or an upstream WellSky fix; a failed REST read must never mean "record absent."
+
+## Download reports delivered to the BI Inbox
+
+Give the authenticated account a BusinessObjects license. When scheduling reports in BusinessObjects, select **BI Inbox** as the destination and the downloading account as the recipient. The helper reads reports that have already been delivered.
+
+Use `createBusinessObjectsInbox({page: session.page})` with an authenticated `openUiSession`. `listReports()` returns the titles currently shown in the BI Inbox in display order. `downloadReports(titles)` returns one result per requested title in request order. The inbox already shows the newest deliveries first, so the helper selects the first match. Matching ignores case and accepts an optional delivery number and `.csv` extension. Pass an exact delivered title to select a specific delivery.
+
+Each successful result includes the filename and bytes. Missing titles and download failures have distinct results. A failure to open the BI Inbox rejects the operation with `BI_INBOX_UNAVAILABLE`. The helper downloads sequentially, closes the reporting window, and removes its temporary reporting-host route. The application owns validation and storage of the returned files.
+
+See [the report example](../examples/business-objects.mts).

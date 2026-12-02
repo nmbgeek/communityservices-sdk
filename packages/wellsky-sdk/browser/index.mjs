@@ -50,3 +50,5 @@ export * from './coordinated-entry-event.mjs';
 export {resolveUiConnection} from './connection.mjs';
 
 export {createRaceEthnicity,RaceEthnicityError} from './race-ethnicity.mjs';
+
+export * from './business-objects.mjs';

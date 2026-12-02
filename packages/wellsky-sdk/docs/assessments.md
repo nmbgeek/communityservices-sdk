@@ -205,6 +205,8 @@ An October 22, 2026 sandbox probe confirmed that an existing recordset could be 
 
 ### Replace a row when provider visibility matters
 
+In WellSky, Mobile Assessment answer writes can lock visibility to the writing provider even when that provider's settings allow sharing. Use the standard assessment or enrollment endpoint to save answers. In this replacement workflow, the mobile call only deactivates the original row by ID.
+
 When a replacement needs the visibility of a standard assessment or enrollment answer, **create it through that standard endpoint and use mobile only to deactivate the original**. Choose the standard route and provider context that normally gives staff the intended access. The replacement gets a new `recordset_id`. If you need to keep the original ID and its history, use the in-place end-date procedure above.
 
 1. Read the original row and its neighbors with `client.assessments.get`. Record the client, assessment, parent question, original row ID, existing row IDs and stored answers. Confirm that the original is also identifiable in the mobile read. Save this evidence before submitting the replacement so you can identify a row created before an interruption.

@@ -56,3 +56,30 @@ The helper uses generic assessment reads for saved rows, not the complete-enroll
 The regression suite covers multiple identical contacts, later contacts, optional program verification, metadata-required fields, date and identity drift, preservation failures, lost responses, and no replay. On October 24, 2026, a test in a sandbox tenant created three rows for an existing synthetic client: two contacts with identical dates and answers, plus a later contact with recording-program verification. Fresh assessment reads confirmed all three recordset IDs, program-entry starts, contact information dates, null ends, and selected lookup values. Same-key retries retained those IDs without additional writes. No extra answers were required by that instrument.
 
 That live test used a coordinated-entry instrument with an existing transitional-housing enrollment. It verifies the shared CLS storage and retry path, not every street outreach or night-by-night shelter form, conditional rule, role, or tenant deployment. If the counted enrollment read hits the documented grouped-enrollment server error, the recorder stops; it does not replace the entry date with the contact date or infer an empty enrollment list.
+
+## Write a new row with the standard assessment endpoint
+
+Use the instrument's required top-level answers and the child fields for the new row. Keep the actual project start date separate from the contact information date, and keep the end-date answer blank for an open row. Supply tenant-verified lookup labels.
+
+```ts
+const row = encodeNewSubassessmentRow(clsQuestion, clsAnswers, {
+  endpoint: 'standalone',
+  writeLabel,
+});
+await client.assessments.create({
+  path: {clientId, assessmentCode},
+  query: {dateEffective},
+  body: [
+    ...encodedRequiredAnswers,
+    {
+      question_id: clsQuestion.questionId,
+      question_type: 'sub_assessment',
+      virt_field_name: clsQuestion.fieldName,
+      answer_value: '',
+      subAssessmentQuestionAnswers: [row],
+    },
+  ],
+});
+```
+
+Import `encodeNewSubassessmentRow` from `@choiceapps/communityservices-sdk`. Pass the project start, contact date, living situation, and open end-date answer in `clsAnswers` using the discovered field names. The encoder includes blank placeholders for otherwise unused supported child questions. In the November 29 training comparison, the full child payload succeeded after an otherwise populated row returned HTTP 400 for missing mandatory answers. The comparison establishes that the complete payload works. The minimum required set remains unknown. For an enrollment entry write, use `endpoint: 'enrollment'` and include the parent question in `assessmentQuestions`.
