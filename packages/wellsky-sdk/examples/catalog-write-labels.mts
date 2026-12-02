@@ -11,5 +11,5 @@ export async function discoverLabels(api:WellSkyClient,enrollmentSession:Enrollm
 
 /** Built-in enrollment sessions discover labels automatically when writeLabel is omitted. */
 export function automaticWorkflow(options:Omit<EnrollmentWorkflowOptions,'writeLabel'|'yesNoWrites'|'enrollmentSession'>&{enrollmentSession:EnrollmentCatalogReader}){
- return createEnrollmentWorkflow({...options,yesNoWrites:'standard'});
+ return createEnrollmentWorkflow(options);
 }

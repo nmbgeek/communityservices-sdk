@@ -80,7 +80,7 @@ Reproduced on November 2, 2026 in a sandbox tenant with synthetic clients:
 - **Mobile row writes drop yes/no and provider answers too.** In new Coordinated Entry Event rows, a yes/no result and a provider location were missing after a successful mobile write, while the standard endpoint saved both. `encodeNewSubassessmentRow` refuses answered provider children for mobile and omits unanswered ones. See [Coordinated Entry Events](coordinated-entry-events.md).
 - **The mobile date correction does not apply to standard writes.** A standard create sent the uncorrected instant and stored it unchanged.
 
-The enrollment workflow writes yes/no answers through the mobile batch by default. That keeps their stage pending because the saved values never verify. Construct it with `yesNoWrites: 'standard'` and a `writeLabel` resolver to send them through `assessments.create` instead; see [the enrollment workflow](enrollments.md#yesno-answers). It never treats an empty yes/no answer as `No`, skips a requested field, or switches endpoints for a stage that was already attempted. For a minimal reproduction, [enable private error diagnostics](troubleshooting.md#inspect-an-upstream-error-privately) and retain the question's current metadata.
+New enrollment workflows send scalar answers, including yes/no values, and new subassessment rows through the standard assessment endpoint. Provide verified lookup labels or a configured enrollment session with a picklist reader. The SDK verifies stored answers at their effective time and resumes existing journals through the routes they recorded. See [enrollment answers](enrollments.md#yesno-answers).
 
 ## Shared questions across assessment instruments
 
@@ -170,6 +170,10 @@ Available from the root, V2, and V3 entry points in ESM and CommonJS. The helper
 Intervals are inclusive: **start <= enrollment <= end**, with null/empty ends open. Comparisons use exact instants, including fractional seconds; end dates are not rounded to the end of a calendar day. Supply an enrollment timestamp with `Z` or a numeric offset. Offset-bearing ISO and WellSky SQL-style row dates such as `2026-10-18 09:00:00-07` are supported. No host timezone, seven-hour correction, or date-only timezone is inferred. Invalid input fails before a read. Missing/duplicate groups or date fields, invalid/ambiguous intervals, and duplicate record IDs produce protocol errors instead of silently implying zero records. Present empty groups return empty arrays.
 
 Results contain detached copies of the original records and dates, plus `source: 'current-assessment'`. The helper never writes, changes stored dates, verifies HUD badges, merges overlapping records, or changes the raw complete-enrollment response. It returns the currently accessible record versions filtered by dates, not an audit-history reconstruction: later edits and access restrictions can affect what the assessment API exposes. No tenant-specific assessment code or expected type count is built in.
+
+## Check an enrollment answer's provider visibility
+
+In the WellSky UI, open the same client, Entry, assessment, and effective date first as the writing provider and then under the intended provider's restricted account. Check the value of the specific question or row in each session. Record the provider context and whether each account could see that value. A successful REST read under the writing account establishes persistence only. Mobile answers can remain visible exclusively to the writing provider even when the provider's settings allow sharing.
 
 ## End-date an existing subassessment
 

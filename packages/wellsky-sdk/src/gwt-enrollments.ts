@@ -36,6 +36,8 @@ export interface GwtEnrollmentSnapshot {
   /** Authoritative program context supplied by the Playwright adapter. Optional for older adapters. */
   providerId?: number;
   enrollmentType?: string;
+  /** Native enrollment household, or null for an ungrouped enrollment. */
+  householdId?: number | null;
   householdClientIds: readonly number[];
   members: readonly { clientId: number; enrollmentId: number }[];
   /** Fresh per-member exit metadata; optional only for older custom adapters. */
@@ -60,7 +62,7 @@ export interface GwtEnrollmentSession {
   /** Build from current UI models or intercept and ABORT a fresh UI request BEFORE server transmission.
    * Must verify that the serialized DTO targets exactly intent and preserves other stored values.
    * No stored request template or previously submitted payload may be returned. */
-  prepare(intent: GwtEnrollmentIntent, snapshot: GwtEnrollmentSnapshot): Promise<GwtPreparedEnrollmentMutation>;
+  prepare(intent: GwtEnrollmentIntent, snapshot: GwtEnrollmentSnapshot, householdId?: number): Promise<GwtPreparedEnrollmentMutation>;
   /** Exactly one authenticated same-origin POST. No retry, redirect, token-refresh replay, or logging of payloads. */
   send(request: { url: string; headers: Readonly<Record<string, string>>; body: string }): Promise<{ status: number; body: string }>;
 }
@@ -68,6 +70,8 @@ export interface GwtEnrollmentSession {
 export interface GwtMutationAttempt {
   intent: GwtEnrollmentIntent;
   state: "attempted" | "verified";
+  /** Household selected for this member attachment; absent in older records. */
+  householdId?: number;
 }
 
 /** The store must serialize all cooperating writers for an enrollment, and persist writes before resolving.
@@ -95,7 +99,7 @@ export interface GwtEnrollmentMutationResult {
 }
 
 export class GwtEnrollmentConflictError extends WellSkyError {
-  constructor(readonly reason: "concurrent-change" | "review-conflict" | "previously-verified-missing" | "not-household-member" | "not-enrolled" | "review-before-entry") {
+  constructor(readonly reason: "concurrent-change" | "review-conflict" | "previously-verified-missing" | "not-household-member" | "not-enrolled" | "review-before-entry" | "household-mismatch") {
     super("validation", "GWT enrollment mutation");
     this.name = "GwtEnrollmentConflictError";
   }
@@ -217,8 +221,8 @@ export class GwtEnrollmentHelpers {
   get tenant(): string { return this.#options.tenant; }
   get moduleBaseUrl(): string { return this.#options.moduleBaseUrl; }
 
-  addHouseholdMembers(input: Omit<Extract<GwtEnrollmentIntent, { kind: "add-household-members" }>, "kind">): Promise<GwtEnrollmentMutationResult> {
-    return this.#execute(normalize({ ...input, kind: "add-household-members" }));
+  addHouseholdMembers(input: Omit<Extract<GwtEnrollmentIntent, { kind: "add-household-members" }>, "kind"> & { householdId?: number }): Promise<GwtEnrollmentMutationResult> {
+    return this.#execute(normalize({ ...input, kind: "add-household-members" }), input.householdId === undefined ? undefined : id(input.householdId));
   }
   createInterimUpdate(input: Omit<Extract<GwtEnrollmentIntent, { kind: "create-interim-update" }>, "kind">): Promise<GwtEnrollmentMutationResult> {
     return this.#execute(normalize({ ...input, kind: "create-interim-update" }));
@@ -230,32 +234,38 @@ export class GwtEnrollmentHelpers {
     } catch(cause) { throw protocol(cause,'read'); }
   }
 
-  async #execute(intent: GwtEnrollmentIntent): Promise<GwtEnrollmentMutationResult> {
+  async #execute(intent: GwtEnrollmentIntent, householdId?: number): Promise<GwtEnrollmentMutationResult> {
     const { store, session, tenant, moduleBaseUrl } = this.#options;
     // Enrollment-wide lock also prevents overlapping member lists and different review intents racing.
     const scope = JSON.stringify([moduleBaseUrl, tenant, intent.enrollmentId]);
     return store.withLock(scope, async () => {
       let snapshot = await this.#read(intent);
+      if (householdId !== undefined && snapshot.householdId != null && snapshot.householdId !== householdId) throw new GwtEnrollmentConflictError("household-mismatch");
+      const selectedHousehold = householdId === undefined ? {} : { householdId };
       let attempts: GwtMutationAttempt[];
       try {
         attempts = (await store.read(scope)).map(a => {
           if (!["attempted", "verified"].includes(a.state) || a.intent.clientId !== intent.clientId || a.intent.enrollmentId !== intent.enrollmentId) throw protocol();
-          return { intent: normalize(a.intent), state: a.state };
+          return { intent: normalize(a.intent), state: a.state, ...(a.householdId === undefined ? {} : { householdId: id(a.householdId) }) };
         });
       } catch { throw protocol(); }
       // An uncertain earlier request blocks ALL further writes to this enrollment until reconciled.
       for (const attempt of attempts) {
         if (attempt.state !== "attempted") continue;
+        if (attempt.householdId !== undefined && snapshot.householdId !== undefined && attempt.householdId !== snapshot.householdId) throw new AmbiguousCommitError(operation);
         try { if (!present(attempt.intent, snapshot)) throw protocol(); } catch { throw new AmbiguousCommitError(operation); }
         attempt.state = "verified";
         await store.write(scope, structuredClone(attempts));
       }
       const previous = attempts.find(a => key(a.intent) === key(intent));
+      if (previous?.householdId !== undefined && householdId !== undefined && previous.householdId !== householdId) throw new GwtEnrollmentConflictError("household-mismatch");
       if (present(intent, snapshot)) {
+        const expectedHousehold = householdId ?? previous?.householdId;
+        if (expectedHousehold !== undefined && snapshot.householdId !== undefined && snapshot.householdId !== expectedHousehold) throw new GwtEnrollmentConflictError("household-mismatch");
         // Adopting existing state is also a durable decision. A later missing
         // record must not turn the same operation into permission to recreate it.
         if (!previous) {
-          attempts.push({ intent, state: "verified" });
+          attempts.push({ intent, state: "verified", ...selectedHousehold });
           await store.write(scope, structuredClone(attempts));
         }
         return { outcome: previous ? "reconciled" : "already-present", snapshot };
@@ -269,13 +279,14 @@ export class GwtEnrollmentHelpers {
       }
       const startedAt = Date.now();
       let prepared: GwtPreparedEnrollmentMutation;
-      try { prepared = structuredClone(await session.prepare(structuredClone(intent), structuredClone(snapshot))); } catch(cause) { throw protocol(cause,'prepare'); }
+      try { prepared = structuredClone(await session.prepare(structuredClone(intent), structuredClone(snapshot), householdId)); } catch(cause) { throw protocol(cause,'prepare'); }
       validateRequest(prepared, intent, snapshot, moduleBaseUrl, startedAt, this.#maxAge);
       const latest = await this.#read(intent);
       if (latest.sessionId !== snapshot.sessionId || latest.revision !== snapshot.revision) throw new GwtEnrollmentConflictError("concurrent-change");
       snapshot = latest;
       const request = validateRequest(prepared, intent, snapshot, moduleBaseUrl, startedAt, this.#maxAge);
-      attempts.push({ intent, state: "attempted" });
+      const attempt: GwtMutationAttempt = { intent, state: "attempted", ...selectedHousehold };
+      attempts.push(attempt);
       await store.write(scope, structuredClone(attempts)); // Must be durable BEFORE send.
       let acknowledged = false;
       try {
@@ -285,8 +296,9 @@ export class GwtEnrollmentHelpers {
       } catch { /* The server may have committed; authoritative readback decides. */ }
       try {
         snapshot = await this.#read(intent);
+        if (householdId !== undefined && snapshot.householdId !== undefined && snapshot.householdId !== householdId) throw protocol();
         if (!present(intent, snapshot)) throw protocol();
-        attempts[attempts.length - 1] = { intent, state: "verified" };
+        attempt.state = "verified";
         await store.write(scope, structuredClone(attempts));
       } catch { throw new AmbiguousCommitError(operation); }
       return { outcome: acknowledged ? "written" : "reconciled", snapshot };

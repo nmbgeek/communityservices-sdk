@@ -41,6 +41,23 @@ test('fresh member payload writes once and repeated call reads without preparing
  const f=fixture();assert.equal((await f.helper.addHouseholdMembers(add)).outcome,'written');
  assert.equal((await f.helper.addHouseholdMembers(add)).outcome,'reconciled');assert.equal(f.counts.prepare,1);assert.equal(f.counts.send,1);
 });
+test('household-scoped member attachment pins the selected household across retries',async()=>{
+ const f=fixture(),prepare=f.session.prepare;
+ f.session.prepare=async(intent,snapshot,householdId)=>{assert.equal(householdId,20);return prepare(intent,snapshot);};
+ assert.equal((await f.helper.addHouseholdMembers({...add,householdId:20})).outcome,'written');
+ const restarted=new GwtEnrollmentHelpers(f.options);
+ await assert.rejects(restarted.addHouseholdMembers({...add,householdId:30}),e=>e.reason==='household-mismatch');
+ f.state.householdId=30;
+ await assert.rejects(restarted.addHouseholdMembers(add),e=>e.reason==='household-mismatch');
+ assert.equal(f.counts.send,1);
+});
+test('checking a different native household fails before attachment or adoption',async()=>{
+ for(const enrolled of [false,true]){
+  const f=fixture({enrolled});f.state.householdId=30;
+  await assert.rejects(f.helper.addHouseholdMembers({...add,householdId:20}),e=>e.reason==='household-mismatch');
+  assert.equal(f.counts.prepare,0);assert.equal(f.counts.send,0);
+ }
+});
 test('interim date is canonicalized without shifting; equivalent offsets identify an existing review',async()=>{
  const f=fixture({enrolled:true});assert.equal((await f.helper.createInterimUpdate(update)).outcome,'written');assert.equal(f.state.reviews[0].reviewDate,'2026-10-21T16:00:00.000Z');
  assert.equal((await f.helper.createInterimUpdate({...update,clientIds:[2,1],reviewDate:'2026-10-21T16:00:00Z'})).outcome,'reconciled');assert.equal(f.counts.send,1);

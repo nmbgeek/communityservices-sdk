@@ -110,7 +110,7 @@ A preflight refusal after enrollment creation can identify `step: "scalars"` whi
 | `ADOPTION_ENROLLMENT_GROUP_MISMATCH` | adoption enrollment group changed<br>adoption enrollment group mismatch |
 | `ADOPTION_ENROLLMENT_HOUSEHOLD_MISMATCH` | adoption enrollment household mismatch<br>adoption household differs from enrollment association |
 | `ADOPTION_EXIT_PRECEDES_ENTRY` | adoption exit precedes entry |
-| `ADOPTION_HEAD_EVIDENCE_REQUIRED` | adoption head evidence required<br>native adoption requires original entry head relationship evidence |
+| `ADOPTION_HEAD_EVIDENCE_REQUIRED` | adoption head evidence required<br>household adoption requires original entry head relationship evidence |
 | `ADOPTION_HOUSEHOLD_HEAD_MISMATCH` | adoption household head mismatch |
 | `ADOPTION_HOUSEHOLD_MEMBERSHIP_MISMATCH` | adoption household membership mismatch |
 | `ADOPTION_HOUSEHOLD_REQUIRED` | linked household enrollment requires adoptHouseholdEnrollment |
@@ -142,6 +142,10 @@ A preflight refusal after enrollment creation can identify `step: "scalars"` whi
 | `CARRY_FORWARD_FIELD_IS_EMPTY` | carry-forward field is empty |
 | `CLIENT_ID_REQUIRED` | client ID required |
 | `CLIENT_PROVIDER_AND_SUPPORTED_ENTRY_EXIT_TYPE_REQUIRED` | client, provider and supported Entry/Exit type required |
+| `CONCURRENT_CE_ROLE_WRITE_CONFLICT` | The carried role cannot be verified at the requested review instant<br>concurrent ce role write conflict |
+| `CONCURRENT_ENTRY_ANSWERS_SHARED_INSTANT` | concurrent entry answers shared instant |
+| `CONCURRENT_ENTRY_ROLE_UNAVAILABLE` | Scoped Entry role reader required<br>concurrent entry role unavailable |
+| `CONCURRENT_ENTRY_SELF_CONFLICT` | concurrent entry self conflict |
 | `CONFLICTING_FIELD_COVERAGE` | conflicting field coverage |
 | `CORRECTION_ANSWER_COULD_NOT_BE_ENCODED` | correction answer could not be encoded |
 | `CORRECTION_KEY_CONFLICTS_WITH_PREVIOUS_INTENT` | correction key conflicts with previous intent |
@@ -227,7 +231,7 @@ A preflight refusal after enrollment creation can identify `step: "scalars"` whi
 | `HOUSEHOLD_MEMBERS_UNAVAILABLE` | household members unavailable |
 | `HOUSEHOLD_MEMBERSHIP_AMBIGUOUS` | Ambiguous household membership; staff review required |
 | `HOUSEHOLD_MEMBERSHIP_CHANGED_WHILE_ACQUIRING_LOCKS_RETRY` | household membership changed while acquiring locks; retry |
-| `HOUSEHOLD_NATIVE_LINK_CHANGED` | household native link changed<br>native enrollment household or group changed |
+| `HOUSEHOLD_NATIVE_LINK_CHANGED` | household native link changed<br>native enrollment household or group changed<br>the first addition did not establish the expected native household group |
 | `HOUSEHOLD_ORIGINAL_HEAD_AND_COMPLETE_ENROLLMENT_COHORT_REQUIRED` | household, original head and complete enrollment cohort required |
 | `HOUSEHOLD_PROGRAM_AND_SUPPORTED_ENTRY_EXIT_TYPE_REQUIRED` | household, program and supported Entry/Exit type required |
 | `HOUSEHOLD_REVIEW_IDENTITY_CHANGED` | household review identity changed |
@@ -266,15 +270,19 @@ A preflight refusal after enrollment creation can identify `step: "scalars"` whi
 | `MANDATORY_CORRECTION_FIELD_REQUIRES_AN_EXPLICIT_ANSWER_OR_CLEAR` | mandatory correction field requires an explicit answer or clear |
 | `MANDATORY_CORRECTION_LOOKUP_LABEL_UNAVAILABLE` | mandatory correction lookup label unavailable |
 | `MATCHING_CORRECTION_JOURNAL_REQUIRED` | matching correction journal required |
+| `MEMBER_ALREADY_ATTACHED` | The target already includes members before this attachment attempt<br>member already attached |
 | `MEMBER_ALREADY_HAS_AN_INDEPENDENT_MATCHING_ENROLLMENT` | member already has an independent matching enrollment |
 | `MEMBER_CLIENT_AND_ASSESSMENT_REQUIRED` | member client and assessment required |
 | `MEMBER_ENROLLMENT_HAS_NOT_BEEN_ATTACHED` | member enrollment has not been attached |
+| `MEMBER_ENROLLMENT_ID_CONFLICT` | attachment did not establish a distinct member enrollment<br>member enrollment id conflict |
 | `MEMBER_ENTRY_DATE_INPUT_INVALID` | member entry date input invalid |
 | `MEMBER_ENTRY_DATE_PORT_REQUIRED` | member entry date port required |
 | `MEMBER_ENTRY_DATE_PREFLIGHT_FAILED` | member entry date plan rejected<br>member entry date preflight failed |
 | `MEMBER_ENTRY_DATE_TYPE_UNSUPPORTED` | member entry date type unsupported |
+| `MEMBER_ENTRY_RELATIONSHIP_SHARED_INSTANT` | member entry relationship shared instant |
 | `MEMBER_EXIT_IDENTITY_MISSING` | member exit identity missing |
 | `MEMBER_IS_NOT_ACTIVE_IN_HOUSEHOLD_AT_ENTRY` | member is not active in household at entry |
+| `MEMBER_SEPARATE_ENROLLMENT_CHANGED` | Unable to verify the separate enrollment before attachment<br>member separate enrollment changed<br>the separate member enrollment could not be verified open with its original Entry date |
 | `MOBILE_ANSWER_EXISTS` | mobile answer exists<br>mobile scalar answer already exists at the effective date |
 | `MOBILE_PREFLIGHT_UNAVAILABLE` | mobile preflight unavailable<br>mobile scalar preflight unavailable |
 | `MULTIPLE_END_DATE_OVERRIDES` | multiple end-date overrides |
@@ -310,6 +318,8 @@ A preflight refusal after enrollment creation can identify `step: "scalars"` whi
 | `SESSION_INTERRUPTED` | session interrupted<br>upstream workflow operation failed |
 | `STABLE_CORRECTION_KEY_REQUIRED` | stable correction key required |
 | `STABLE_KEY_REQUIRED` | stable key required |
+| `STANDALONE_HEAD_PREPARATION_CONFLICT` | an open standalone head enrollment is required<br>first household member must be attached before using the group<br>invalid standalone household preparation<br>standalone head preparation conflict<br>standalone household preparation requires only the head enrollment<br>the original individual enrollment changed |
+| `STANDARD_ASSESSMENT_ANSWER_CONFLICT` | required standard assessment answer changed before submission<br>standard assessment answer conflict<br>standard assessment answers conflict with stored answers at the requested time |
 | `STANDARD_ASSESSMENT_WRITES_AND_AUTHORITATIVE_ENROLLMENT_READER_REQUIRED_FOR_CORRECTIONS` | standard assessment writes and authoritative enrollment reader required for corrections |
 | `STORED_EXIT_DETAILS_CONFLICT_WITH_REQUESTED_EXIT` | stored exit details conflict with requested exit |
 | `SUBASSESSMENT_READ_MISSING` | subassessment read missing |
@@ -339,7 +349,7 @@ A preflight refusal after enrollment creation can identify `step: "scalars"` whi
 | `VERIFIED_HOUSEHOLD_ENTRY_WITH_IDENTICAL_MEMBERS_REQUIRED_UNKNOWN_SELECTED_MEMBER` | verified household entry with identical members required; unknown selected member |
 | `VERIFIED_ROW_CORRECTION_CHANGED` | verified row correction changed |
 | `VERIFIED_STEP_CHANGED` | verified step changed |
-| `WORKFLOW_CONFIGURATION_INVALID` | invalid workflow configuration<br>workflow configuration invalid |
+| `WORKFLOW_CONFIGURATION_INVALID` | editing an existing entry row requires rowWriteMode: 'mobile-in-place' because mobile writes can limit visibility to the writing provider<br>ending an existing row in place requires rowWriteMode: 'mobile-in-place' because mobile writes can limit provider visibility<br>invalid assessment row write mode<br>invalid entry correction rowWriteMode<br>invalid household enrollment options<br>invalid standard subassessment fields<br>invalid standardAssessmentWrites option<br>invalid workflow configuration<br>invalid yesNoWrites option<br>standard assessment answers require standard yes/no writes<br>standard assessment writer required<br>standard yes/no writes require a writeLabel resolver<br>workflow configuration invalid |
 | `WORKFLOW_FAILED` | Unclassified workflow failure; inspect cause and commit markers. |
 | `WORKFLOW_JOURNAL_INVALID` | invalid workflow journal |
 | `WORKFLOW_PENDING` | unfinished household workflow must be reconciled first<br>unfinished workflow must be reconciled first |

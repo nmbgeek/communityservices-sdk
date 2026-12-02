@@ -39,6 +39,7 @@ A dash means the answer is refused for that event. The mapping follows the form'
 ```ts
 const recorder = createCoordinatedEntryEventRecorder({
   api, store, fields,
+  verifyReplacementVisibility: readReplacementAsIntendedProvider,
   writeLabel: (question, option) => verifiedLabels.get(`${question.fieldName}:${option.code}`),
 });
 await recorder.record({
@@ -68,9 +69,11 @@ await recorder.recordResult({
 });
 ```
 
-`recordResult` adds a result to a placement referral that `record` already verified under the same key and store. The standard endpoint can only create rows, so it sends just the result and result date to the event's `recordset_id` through the mobile endpoint, which changes those cells and keeps the rest of the row, including the location. Before sending, it journals a snapshot of every row. Afterwards it requires the result to read back, every earlier answer in the row to be unchanged, every other row to be unchanged and no row to be added. A lost acknowledgement reconciles; an unknown outcome leaves the update pending, blocks other event keys for the client, and is never resent. A row that already has the same result returns `already-present`; a different result already in the row is a `result-conflict`. Once a result has been attempted or recorded under a key, a different result for that key is refused as `result-intent-changed`. The result date cannot precede the event date; it may follow the client's exit, because a referral's outcome can arrive after the client leaves the program. Mobile writes use the client's configured date correction for their effective date; the result date inside the row is not shifted.
+`recordResult` uses the standard assessment endpoint to append a replacement with the original event answers and the new result. Configure `verifyReplacementVisibility` to read the replacement under the intended provider and return `true` when the answers are visible. It receives the client ID, assessment code, original row ID, and replacement row ID. The recorder compares the full replacement and neighboring rows and confirms the original is visible on mobile. Then it deactivates the original by ID through Mobile Assessment. This removes the original from historical reads. Use the returned `recordsetId` for subsequent operations.
 
-Yes/no results cannot be added later: the mobile endpoint drops yes/no answers in row updates as it does in new rows. Record a Problem Solving/Diversion or post-placement follow-up event once its result is known, with `housedSafely` or `enrolledInAftercare`, or record it without one. The standard endpoint stores the requested instant; the mobile date correction does not apply.
+If the provider check fails, the original and replacement stay in place. Resume with the same key and store. The journal records each write attempt before submission, and a retry reconciles a pending append or deactivation through fresh reads. It never repeats a write of uncertain outcome. The original event's result may arrive after the client's enrollment ends.
+
+An explicit `resultWrites: 'mobile'` selects the legacy in-place result update, which restricts the new answers' visibility to the writing provider. An already-attempted legacy update keeps its original reconciliation rules after upgrade. To record a Problem Solving/Diversion or post-placement follow-up event with a known yes/no answer, pass `housedSafely` or `enrolledInAftercare` to `record`.
 
 ## Why the standard endpoint
 
@@ -85,4 +88,4 @@ On November 2, 2026, synthetic CE Event rows were written in a sandbox tenant th
 
 The standard request uses the row shape `{subAssessments: [...]}` without `recordset_id`/`isDeleted`. Other subassessment rows were unchanged afterwards. The recorder, before its event-type checks were added, then created an access event, a diversion with its yes/no result, and an emergency shelter referral with location and result through the interim instrument; all three verified and same-key retries made no writes. The UI's assessment table showed the referral's location and result. A mobile update of an existing row's `recordset_id` with only the result and result date added both and kept the location, with or without the location cell in the request; the same update with a yes/no result returned success and stored nothing. The yes/no result is not a table column, so it was confirmed through REST reads only.
 
-Apart from adding a referral result, the recorder does not edit or delete events. End-date an event row with [`client.subassessments.setEndDate`](assessments.md#end-date-an-existing-subassessment) and the recorded `recordsetId`; it sends only the end-date cell, keeps the location and yes/no results, and verifies the whole subassessment. A later end date does not stop `record` from returning `already-present` for the event's key.
+The standard replacement changes the row ID. For an explicit in-place mobile end-date operation, use [`client.subassessments.setEndDate`](assessments.md#end-date-an-existing-subassessment) and the recorded `recordsetId`; it sends only the end-date cell, keeps the location and yes/no results, and verifies the whole subassessment. A later end date does not stop `record` from returning `already-present` for the event's key.

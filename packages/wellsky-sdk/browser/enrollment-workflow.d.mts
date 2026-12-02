@@ -30,7 +30,9 @@ export interface EnrollmentAssessmentPlan {
   /** SVPPROFDOB requires {value:'YYYY-MM-DD'} and the birthDates dependency. Other date answers remain timestamps. */
   answers?:Answers;
   subassessments?:EnrollmentSubassessmentPlan[];
+  /** Changes the original rows in place. New standard workflows require rowWriteMode before making this mobile write. */
   endDates?:EnrollmentEndDatePlan[];
+  rowWriteMode?:'mobile-in-place';
   notApplicable?:Record<string,string>;
   carryForward?:string[];
 }
@@ -84,6 +86,8 @@ export interface EntryCorrectionInput {
  answers?:Answers;
  /** Explicit clears; an omitted field stays unchanged. Clear is distinct from No. */
  clear?:string[];
+ /** New in-place row corrections require explicit acceptance of mobile provider-only visibility. */
+ rowWriteMode?:'mobile-in-place';
  subassessments?:EntryRowCorrection[];
 }
 export interface EntryCorrectionResult extends EnrollmentWorkflowResult {enrollmentKey:string;}
@@ -114,6 +118,8 @@ export interface AdoptHouseholdEnrollmentInput {
  key:string;householdId:number;headClientId:number;
  /** Complete linked cohort, including already exited participants. IDs are explicit, not inferred. */
  members:Array<{clientId:number;enrollmentId:number}>;
+ /** Prepare a verified, open standalone head for its first addition to this existing household. */
+ prepareStandaloneHead?:true;
 }
 export interface HouseholdEnrollmentDiscoveryInput {headClientId:number;headEnrollmentId:number;}
 export type HouseholdEnrollmentDiscoveryResult = HouseholdEnrollmentDiscoveryInput & {
@@ -245,6 +251,8 @@ export interface HouseholdEnrollmentResult {
 export interface HouseholdInterimResult extends Omit<HouseholdEnrollmentResult,'members'> {members:InterimWorkflowResult[];}
 export interface HouseholdExitResult extends Omit<HouseholdEnrollmentResult,'members'> {members:ExitWorkflowResult[];}
 export interface HouseholdWorkflowStatus {
+  /** The original single-person enrollment was prepared for its first addition. */
+  preparedStandaloneHead?:true;
   /** Present when the journal establishes durable discovery for this operation. */
   durableDiscovery?:true;
   /** Original journaled entry instant. Present on entry status. */
@@ -259,6 +267,11 @@ export interface HouseholdWorkflowStatus {
   members:Array<{clientId:number;key:string}&Partial<Omit<InterimWorkflowResult&ExitWorkflowResult,'clientId'|'key'>>>;
 }
 export interface EnrollmentWorkflowOptions {
+  /** Require a native household and group receipt before attaching an additional member. */
+  requireNativeHouseholdForAddition?:boolean;
+  /** Permit a non-head on another open CE to receive a distinct member enrollment. */
+  allowConcurrentMemberEnrollments?:boolean;
+  activeMembershipsOnly?:boolean;
   /** Each revision applies from its UTC instant until the next revision. Capture a revision while its forms are live. */
   metadataCache?:{store:UiMutationStore;revisions:readonly {id:string;effectiveFrom:string}[]};
   /** HUD/VA have built-in mappings. Other types require locations from current provider discovery.
@@ -277,9 +290,11 @@ export interface EnrollmentWorkflowOptions {
   exitUi?:HouseholdExitUi;
   /** Required to set the later entry date for newly attached household members. */
   memberEntryDatePort?:MemberEntryDatePort;
-  /** Default `mobile` keeps yes/no answers in the mobile scalar batch, which can store them empty.
-   * `standard` writes them through `assessments.create` with every mandatory answer, after the mobile scalars;
-   * every mandatory question must be a lookup. An unfinished journal never reconciles in the other mode. */
+  /** New workflows use standard assessment writes for scalars and new rows. Set false for legacy routing. */
+  standardAssessmentWrites?:boolean;
+  /** In explicit legacy mobile mode, send these row groups through standard assessments. New standard workflows send all row groups there. */
+  standardSubassessmentFields?:readonly string[];
+  /** Override the yes/no writer. Explicit mobile selects the legacy workflow when standardAssessmentWrites is omitted. */
   yesNoWrites?:'mobile'|'standard';
   /** Explicit tenant-verified override. When omitted, a configured readPicklistOptions reader supplies exact catalog labels automatically. */
   writeLabel?:EncodingOptions['writeLabel'];
@@ -293,6 +308,8 @@ export class EnrollmentWorkflowError extends Error {
   readonly code:string;
   readonly committed:false|'unknown';
   readonly operation?:string;
+  readonly competingClientIds?:number[];
+  readonly competingEnrollmentIds?:number[];
   /** Resolution-call failure does not establish the original correction's outcome. */
   readonly originalCommitted?:'unknown';
   readonly reauthenticated?:boolean;
@@ -300,7 +317,7 @@ export class EnrollmentWorkflowError extends Error {
   readonly status?:number;
   /** Failed durable stage, when known. The original write error is available as cause in memory. */
   readonly step?:string;
-  constructor(reason:string,options?:ErrorOptions&{step?:string;code?:string;fields?:string[];status?:number;committed?:false|'unknown'});
+  constructor(reason:string,options?:ErrorOptions&{step?:string;code?:string;fields?:string[];competingClientIds?:number[];competingEnrollmentIds?:number[];status?:number;committed?:false|'unknown'});
 }
 /** An unavailable list is never evidence that no enrollment exists. */
 export class EnrollmentReadError extends EnrollmentWorkflowError {

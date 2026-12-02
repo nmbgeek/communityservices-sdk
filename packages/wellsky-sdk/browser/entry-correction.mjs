@@ -53,8 +53,10 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,dis
  };
  const run=async(mode,raw,operation={attempted:false})=>{
   const resolving=mode==='resolve';
-  fields(raw,resolving?['key','enrollmentKey','clientId','evidenceReference','confirmNotApplied']:['key','enrollmentKey','clientId','answers','clear','subassessments']);
-  const {confirmNotApplied,...serializable}=raw;
+  fields(raw,resolving?['key','enrollmentKey','clientId','evidenceReference','confirmNotApplied']:['key','enrollmentKey','clientId','answers','clear','subassessments','rowWriteMode']);
+  // Permissions are independent of the correction intent stored by earlier SDK versions.
+  const {confirmNotApplied,rowWriteMode,...serializable}=raw;
+  if(rowWriteMode!==undefined&&rowWriteMode!=='mobile-in-place')throw makeError('invalid entry correction rowWriteMode',{code:'WORKFLOW_CONFIGURATION_INVALID',fields:['rowWriteMode']});
   const input=structuredClone(serializable);key(input.key);key(input.enrollmentKey);
   if(resolving){key(input.evidenceReference);if(typeof confirmNotApplied!=='function')fail('independent non-application confirmation required');}
   if(!positive(input.clientId)||!Array.isArray(input.subassessments??[]))fail('invalid correction client or rows');
@@ -182,6 +184,9 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,dis
      if(!positive(id)||ids.has(id)||!parent||!observed.rows[parent.fieldName]?.[id]||entry.rowParents?.[patch.key]&&entry.rowParents[patch.key]!==patch.parentField)fail('correction requires an existing entry row key and matching parent');ids.add(id);
      const cells=encode(parent.children,patch.answers??{},patch.clear??[],'mobile',operationWriteLabel);if(!cells.length)fail('empty row correction');
      rowPlans.push({id,parentField:parent.fieldName,questionId:parent.questionId,cells});
+    }
+    if(rowPlans.length&&rowWriteMode!=='mobile-in-place'){
+     throw makeError("editing an existing entry row requires rowWriteMode: 'mobile-in-place' because mobile writes can limit visibility to the writing provider",{code:'WORKFLOW_CONFIGURATION_INVALID',fields:['rowWriteMode']});
     }
     if(!scalarBody.length&&!rowPlans.length)fail('empty entry correction');
     record={version:1,key:input.key,kind:'correction',enrollmentKey:input.enrollmentKey,intentHash,schemaHash,...(discovered.schemaRevision?{formSnapshot:discovered}:{}),context:structuredClone(entry.context),enrollmentId:entry.enrollmentId,assessmentCode:code,stage:'pending',steps:{},rows:structuredClone(entry.rows),before:{scalars:observed.scalars,rows:observed.rows},scalarBody,scalarExpected,rowPlans};records.push(record);

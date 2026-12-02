@@ -87,13 +87,13 @@ An assessment plan has these fields:
 
 - `answers`: field names mapped to the SDK's `{value}`, `{option: {code|name}}`, or supported `{options}` selectors.
 - `subassessments`: new rows with a stable `key`, `parentField`, and child `answers`. Results return `recordsetIds` keyed by those row keys. Equivalent duplicate rows are rejected, including reordered answer properties, equivalent dates and monetary representations.
-- `endDates`: explicit `parentField`, `recordsetId`, `startDateField`, `endDateField`, and `endDate`. Interims and exits can close rows; entry plans cannot. The end must be on or after the stored start and enrollment, and strictly before that interim or exit timestamp. Closure readback verifies retained fields as well as the end date. A different existing end date is a conflict.
+- `endDates`: explicit `parentField`, `recordsetId`, `startDateField`, `endDateField`, and `endDate`. Interims and exits can close rows; entry plans cannot. The end must be on or after the stored start and enrollment, and strictly before that interim or exit timestamp. Closure readback verifies retained fields as well as the end date. A different existing end date is a conflict. To retain the row ID, pass `rowWriteMode: 'mobile-in-place'` alongside `endDates`. This explicitly allows mobile to update the original row, which can restrict its visibility to the writing provider. For a shared replacement, follow [the standard-write and deactivation procedure](assessments.md#replace-a-row-when-provider-visibility-matters).
 - `carryForward`: fields or subassessment groups that already have values at this effective date. Unchanged verification groups should be carried forward instead of recreated.
 - `notApplicable`: field names mapped to nonempty explanations. Every editable top-level question must have exactly one applicable coverage choice; multiple new rows and closures in the same group are allowed. Display labels and blanks need no answers. Child fields omitted from a new row are encoded as empty; the application must decide which child questions apply.
 
 A replacement-income interim closes the original row using `entry.recordsetIds['earned-income']`, adds one new earned-income row with a new stable key and review-date start, and writes the new overall income answer and amount. The other groups carry forward. Supply timezone-qualified whole-second timestamps; body dates are never shifted. Scalar verification checks both the saved value and its effective timestamp. It uses the assessment API, not the known-defective complete-enrollment entry arrays.
 
-DOB plans use `answers: {SVPPROFDOB: {value: '1984-02-29'}}`, a strict `YYYY-MM-DD` calendar date. Supply the `birthDates` adapter above whenever a plan answers or carries forward DOB. The workflow removes DOB from the ordinary mobile answer batch and runs the dedicated helper after other assessment writes. It preserves the enrollment/effective timestamp, verifies the client API and fresh UI, and returns `result.birthDate`. Household operations apply this to every selected member, including children joining later at their own entry date. All member DOBs are preflighted before enrollment creation or attachment.
+DOB plans use `answers: {SVPPROFDOB: {value: '1984-02-29'}}`, a strict `YYYY-MM-DD` calendar date. Supply the `birthDates` adapter above whenever a plan answers or carries forward DOB. The workflow removes DOB from the assessment answer batch and runs the dedicated helper after other assessment writes. It preserves the enrollment/effective timestamp, verifies the client API and fresh UI, and returns `result.birthDate`. Household operations apply this to every selected member, including children joining later at their own entry date. All member DOBs are preflighted before enrollment creation or attachment.
 
 For an unknown or declined DOB, answer `SVPPROFDOBTYPE` with its discovered option code and provide a `notApplicable.SVPPROFDOB` explanation. Do not submit a DOB value or carry forward an absent date. This preserves missing DOBs for each household member and does not require the calendar-date writer. See [quality-only DOB plans](profiles.md#unknown-or-declined-birth-date).
 
@@ -148,24 +148,11 @@ Keep the rollout dates accurate. The 0.13 hash cannot distinguish a historical-o
 
 ### Yes/no answers
 
-Mobile answer writes store yes/no values empty (see [yes/no acceptance](assessments.md#yesno-answer-acceptance)). With the default `yesNoWrites: 'mobile'`, a plan that answers a yes/no question leaves its `scalars` stage pending. To save those answers, construct the workflow with the standard endpoint:
+New workflows use `enrollments.createEntryAssessment` to open a standalone Entry. They record assessment responses through `assessments.create` at the requested effective time. This applies to scalar and yes/no answers and new subassessment rows for entry, member addition, interim, and exit. The standard writer sends verified lookup labels. The generic read returns option IDs. Supply an enrollment session with a picklist reader, or pass a tenant-verified `writeLabel` resolver.
 
-```ts
-const workflow = createEnrollmentWorkflow({
-  api, discovery, helpers, store,
-  yesNoWrites: 'standard',
-  writeLabel: (question, option) => verifiedLabels.get(`${question.fieldName}:${option.code}`),
-});
-```
+Each standard submission includes the instrument's mandatory top-level answers. For a required lookup, supply an explicit answer, carry forward its recorded value, or give an application-approved explanation for leaving it blank. The workflow verifies scalar values with a generic read one second after the requested instant so that yes/no values are visible. DOB uses its dedicated adapter. Explicit in-place operations on existing recordset IDs retain their documented endpoint.
 
-In this mode the mobile batch carries no yes/no answers. After it verifies, a separate `yesno` stage sends every yes/no answer to `assessments.create` together with each mandatory top-level answer, as that endpoint requires:
-
-- Only mandatory lookups are supported, matching the live evidence. Any other mandatory type, including DOB, fails before any write.
-- A mandatory lookup in `answers` is sent with its `writeLabel` label.
-- A mandatory lookup in `notApplicable` is sent as `""` and stored empty at the assessment date. Blank acceptance was reproduced for a conditionally mandatory lookup only. The workflow refuses this before any write when the field already has a value at that date; answer it explicitly instead.
-- A mandatory lookup in `carryForward` is resent with the label of its recorded option. Unlike ordinary carry-forward, this writes a new row for it at the assessment date.
-
-Every mandatory label is resolved before the first write. The `yesno` stage verifies with a generic read one second after the effective instant, because a read at the instant omits yes/no answers, and requires each answer and its effective timestamp to match. The mode is recorded in the journal. An unfinished workflow started in one mode fails in the other rather than switching endpoints, including journals left pending by earlier mobile yes/no attempts; those require separate reconciliation. Yes/no children of new subassessment rows still use the mobile row write, which drops them, so leave them unanswered in workflow rows. Record Coordinated Entry Events, which need yes/no and provider answers, with the [event recorder](coordinated-entry-events.md).
+The workflow journals the route before submitting each stage. Resuming with the same key uses the original routing, including for journals created before this default changed. An ambiguous write goes through read-back reconciliation. For integrations that explicitly need legacy mobile scalar and row writes, set `standardAssessmentWrites: false`. In that legacy mode, `standardSubassessmentFields` selects groups to write through standard assessments. New standard workflows use the standard endpoint for every group, including when a caller still supplies a list from an older integration. Mobile answers can be visible only to the writing provider. See [assessment write behavior](assessments.md#yesno-answer-acceptance).
 
 ## Correct an existing entry assessment
 
@@ -178,6 +165,7 @@ const corrected = await workflow.correctEntry({
   clientId,
   answers: changedScalarAnswers,
   clear: scalarFieldsNoLongerAsked,
+  rowWriteMode: 'mobile-in-place',
   subassessments: [{
     key: originalEntryRowKey,
     parentField,
@@ -191,7 +179,7 @@ const corrected = await workflow.correctEntry({
 
 Scalars use the standard assessment endpoint, which supports same-date updates. The batch includes every mandatory scalar, preserving its current value unless the patch explicitly answers or clears it. Missing mandatory values require an explicit answer, or an explicit clear for a supported non-yes/no type; lookup values require verified write labels. Readback checks one second after the original instant so stored yes/no values are visible.
 
-Row edits send only the changed cells to the existing recordset through the mobile endpoint. Lookup, text, numeric and date cells are supported; provider and yes/no row cells are refused before any write. Untouched cells, all other rows and row IDs must remain unchanged. DOB and household-head changes require their dedicated workflows and cannot be supplied as corrections here. An unmodified mandatory DOB is also refused because the standard batch cannot safely resend it through the DOB helper.
+To edit an existing row in place, pass `rowWriteMode: 'mobile-in-place'` on that correction. The standard assessment endpoint appends rows. The mobile endpoint can update the original recordset ID, but its writes can restrict visibility to the writing provider. Without this explicit choice, a new correction containing row edits fails before any scalar or row write or journal creation. Existing correction journals resume their recorded steps with the original key and answers. Scalar-only corrections need no option. Mobile row edits send only the changed cells. Lookup, text, numeric and date cells are supported; provider and yes/no row cells are refused before any write. Untouched cells, all other rows and row IDs must remain unchanged. DOB and household-head changes require their dedicated workflows and cannot be supplied as corrections here. An unmodified mandatory DOB is also refused because the standard batch cannot safely resend it through the DOB helper.
 
 All changes are validated before the first write. Scalar and row batches have separate journal stages, so a partial correction is not rolled back. Retry the same intent and key to reconcile; an uncertain batch is never resent automatically. `getStatus({clientId, key})` reports correction progress. Verified corrections update the original entry's verification expectations, so retrying `createEnrollment` under its old key does not restore the old path. A later correction uses a new correction key. See the [typed example](../examples/entry-correction-workflow.mts).
 
@@ -445,6 +433,14 @@ The workflow discovers and pins the new member's assessments, attaches the membe
 Retries can verify an earlier entry, addition or exit after later household changes without creating duplicates. All cooperating writers must share the durable store. External changes to enrollment identity, selected exit membership, or pending-operation preserved state cause a conflict. The UI adapter scopes checkbox selection to the active dialog because the additional-members popup can overlay another visible household tree.
 
 See the [typed lifecycle example](../examples/household-lifecycle-workflow.mts) and [sandbox verification](capabilities.md).
+
+### Add a member who already has an open Coordinated Entry enrollment
+
+Pass `allowConcurrentMemberEnrollments: true` to `createEnrollmentWorkflow` to admit a member who already has an open Entry with the same provider and enrollment type. For additions to a known WellSky household, set `requireNativeHouseholdForAddition: true` to verify its household and enrollment group before attachment. Prepare an existing standalone head with `adoptHouseholdEnrollment({key, householdId, headClientId, members: [{clientId: headClientId, enrollmentId}], prepareStandaloneHead: true})`. A verified `getHouseholdStatus` receipt includes `preparedStandaloneHead: true`. The first successful addition records the native enrollment group.
+
+The workflow checks each other open Entry's relationship on the standard dated Entry assessment. A person can be Self on one open Entry and a member on another. A second Self or conflicting answers at a shared effective instant stop the operation before attachment. Use the conflict details' `competingClientIds` and `competingEnrollmentIds` to identify the records. If a later review inherits a different relationship, carry forward the relationship field so the workflow can check it against the original dated Entries.
+
+Each household journal pins the member's target enrollment ID. After an interrupted addition, retry with the same operation key and shared store. The workflow checks that the new enrollment is distinct and that the other enrollment retains its original start date, open status and group membership before continuing.
 
 ### Identify roles on concurrent Coordinated Entry enrollments
 

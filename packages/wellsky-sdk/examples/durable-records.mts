@@ -53,6 +53,13 @@ export function addLaterMember(records:DurableRecords, input:{
 	return records.households.addMembers({...context,members:[member]});
 }
 
+/** Rejoin former members and add first-time members while preserving each previous membership period. */
+export function includeHouseholdMembers(records:DurableRecords, input:{
+	key:string;householdId:number;headClientId:number;members:HouseholdMemberInput[];
+}) {
+	return records.households.includeMembers(input);
+}
+
 /** No automatic recovery by name or DOB. Call only after verifying the create receipt externally. */
 export function resolveMissingClientReceipt(records:DurableRecords, original:ClientCreationInput, verifiedCreatedClientId:number) {
 	return records.clients.resolveCreated({...original,clientId:verifiedCreatedClientId});

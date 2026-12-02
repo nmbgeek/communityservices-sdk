@@ -115,9 +115,11 @@ This mode ignores Household Type and Household tab relationship labels. It requi
 
 ### Rejoin a former household member
 
-When the target household contains an ended membership for a returning client, open **Manage Household → Previous Household Members → Re-join Household** in WellSky. Confirm the client, household, and ended membership before saving. Read the household afterward and verify the prior membership periods and exactly one new open period. If the result of saving is unclear, reconcile the membership periods before taking another action.
+Use `households.includeMembers({key, householdId, headClientId, members})` to add returning and first-time members together. Each member supplies `clientId`, `relationship`, and a timezone-qualified `dateJoined`. Use the same key, member IDs, dates, and relationships on retry. The result includes the verified household snapshot and the number of writes verified from this call.
 
-A training comparison found that a standard household update carrying both intervals changed the old interval. The native Re-join action preserved the old interval and created a separate one. The SDK's `addMembers` currently stops when it encounters an ended membership for the target client.
+For a returning member, the browser opens **Manage Household → Previous Household Members → Re-join Household**. It selects the client under the intended household, verifies the date and non-head relationship, journals the attempted save, and checks the result through REST. The native form takes a calendar date. Training reads showed the new open period at noon UTC on that date, including when the CE Entry was earlier that day. The journal compares the returned calendar date for this native action. It preserves the original CE Entry time.
+
+First-time members use a standard household update containing just the new member. Training showed that including an ended period and a new period for the same client in a REST update can overwrite history. The helper verifies every prior membership and the single new open period before continuing the batch. If a save response is lost, retry with the same key to reconcile the readback. A deleted membership without an eligible ended period requires review in Manage Household.
 
 ### Create a separate household
 

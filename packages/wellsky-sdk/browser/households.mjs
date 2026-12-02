@@ -1,3 +1,4 @@
+import {createMembershipAdder} from './household-rejoin.mjs';
 import {apiScope} from './connection.mjs';
 import {createHash} from 'node:crypto';
 import {toItems} from '../dist/esm/index.js';
@@ -23,13 +24,13 @@ const snapshot=(row,checkType=true)=>{
  const members=sorted(row.clients.map(m=>({clientId:id(m.clientId),head:m.headofhouseholdStatus,relationship:typeof m.headofhouseholdRelationship==='string'?m.headofhouseholdRelationship:null,dateJoined:serverDate(m.dateJoined),dateEnded:m.dateLeft?serverDate(m.dateLeft):null,isActive:m.isActive})));
  return {householdId:row.householdId,householdType:typeof row.householdType==='string'?row.householdType:null,members};
 };
-const model=row=>{const current=snapshot(row);guard(current.members);return current;};
+const model=(row,includeHistory=false)=>{const current=snapshot(row);guard(current.members,includeHistory);return current;};
 const ambiguous=()=>{throw Object.assign(Error('Ambiguous household membership; staff review required'),{code:'HOUSEHOLD_MEMBERSHIP_AMBIGUOUS',nextAction:'staff-review'});};
 
 // Used only for selecting an existing household. Keep all historical rows out of write payloads.
-export function coveredHousehold(row,headClientId,requests,now=new Date().toISOString(),{excludeDifferentHead=false,matchRelationships=true}={}){
+export function coveredHousehold(row,headClientId,requests,now=new Date().toISOString(),{excludeDifferentHead=false,matchRelationships=true,activeMembershipsOnly=false}={}){
  let household;
- try{household=snapshot(row,matchRelationships);}catch{ambiguous();}
+ try{household=snapshot(activeMembershipsOnly ? {...row,clients:row.clients.filter(m=>m.isActive!==false)} : row,matchRelationships);}catch{ambiguous();}
  const byClient=new Map();
  for(const m of household.members){
   const validRelationship=relationships.includes(m.relationship)&&m.head===(m.relationship==='Self');
@@ -72,8 +73,16 @@ export function coveredHousehold(row,headClientId,requests,now=new Date().toISOS
  }
  if(!differentHead)return {household,coverage};
 }
-const guard=members=>{
- if(!members.length||new Set(members.map(m=>m.clientId)).size!==members.length)throw Error('Unique household members required');
+const guard=(members,includeHistory=false)=>{
+ if(!members.length)throw Error('Unique household members required');
+ if(new Set(members.map(m=>m.clientId)).size!==members.length){
+  if(!includeHistory)throw Error('Unique household members required');
+  const ordered=[...members].sort((a,b)=>a.clientId-b.clientId||a.dateJoined.localeCompare(b.dateJoined));
+  for(let i=1;i<ordered.length;i++){
+   const previous=ordered[i-1],next=ordered[i];
+   if(previous.clientId===next.clientId&&(!previous.dateEnded||previous.dateEnded>=next.dateJoined))ambiguous();
+  }
+ }
  const heads=members.filter(m=>m.head);
  if(heads.length!==1||heads[0].isActive!==true||heads[0].dateEnded||heads[0].relationship!=='Self')throw Error('Household data error: exactly one active head with relationship Self is required');
  for(const m of members){
@@ -95,10 +104,15 @@ const unresolved=entry=>!entry.selected&&['planned','attempted'].includes(entry.
 
 /** Durable household management. Does not attach members to enrollments or exit them.
  * Share one store across callers. Ambiguous writes never automatically repeat. */
-export function createHouseholds({api,store,ui}) {
+export function createHouseholds({api,store,ui,activeMembershipsOnly=false}) {
  const tenantScope=apiScope(api, ui);
  if(!store?.withLock||!ui?.confirmNoHouseholds)throw Error('REST API, durable store and household UI reader required');
- const read=async householdId=>{id(householdId);const rows=toItems(await api.households.get({path:{householdId}}));if(rows.length!==1||rows[0].householdId!==householdId)throw Error('Household readback ambiguous');return model(rows[0]);};
+ const read=async (householdId,includeHistory=false)=>{
+  id(householdId);
+  const rows=toItems(await api.households.get({path:{householdId}}));
+  if(rows.length!==1||rows[0].householdId!==householdId)throw Error('Household readback ambiguous');
+  return model(rows[0],includeHistory);
+ };
  const list=async(clientId,allowEmpty)=>{
   const rows=[],ids=new Set();let total;
   for(let startPage=1;startPage<=100;startPage++){
@@ -127,7 +141,7 @@ export function createHouseholds({api,store,ui}) {
   const matches=rows.filter(row=>!entry.baselineIds.includes(row.householdId)&&row.isActive===true&&
     row.householdType===entry.target.householdType&&row.clients.length===entry.target.members.length&&
     entry.target.members.every(member=>row.clients.some(client=>client.clientId===member.clientId)))
-   .map(model).filter(current=>equal(current,entry.target));
+   .map(row=>model(row)).filter(current=>equal(current,entry.target));
   if(matches.length>1)throw Error('Created household not uniquely verified');
   if(!matches.length)return;
   const current=await read(matches[0].householdId);
@@ -173,6 +187,7 @@ export function createHouseholds({api,store,ui}) {
   const keyHash=hash(input.key),intentHash=hash(intent);
   return store.withLock(scope,async()=>{
    const entries=await loadJournal();
+   if(entries.some(e=>e.keyHash===hash(['include-members',input.key])))throw Error('Household key conflicts with membership inclusion');
    let entry=entries.find(e=>e.keyHash===keyHash);if(entries.filter(e=>e.keyHash===keyHash).length>1||entry&&entry.intentHash!==intentHash)throw Error('Household key conflicts with earlier intent');
    if(entry?.stage==='not-applied')throw Error('Household create was resolved as not applied; use a new key for an authorized new create');
    for(const other of entries.filter(other=>other.keyHash!==keyHash&&unresolved(other))){
@@ -190,7 +205,7 @@ export function createHouseholds({api,store,ui}) {
     const candidates=listed.filter(h=>h.isActive!==false&&(membershipOnly||h.householdType===intent.householdType)&&
       intent.members.every(m=>h.clients.some(c=>c.clientId===m.clientId)));
     const now=new Date().toISOString();
-    const covered=candidates.map(h=>coveredHousehold(h,intent.headClientId,intent.members,now,{excludeDifferentHead:true,matchRelationships:!membershipOnly})).filter(Boolean);
+    const covered=candidates.map(h=>coveredHousehold(h,intent.headClientId,intent.members,now,{excludeDifferentHead:true,matchRelationships:!membershipOnly,activeMembershipsOnly})).filter(Boolean);
     if(covered.length>1||!membershipOnly&&!covered.length&&candidates.length)ambiguous();
     const selected=covered[0];
     if(entry?.selected&&selected?.household.householdId!==entry.householdId||entry&&!entry.selected&&selected)ambiguous();
@@ -201,7 +216,7 @@ export function createHouseholds({api,store,ui}) {
      if(!entry){entry={householdId:selected.household.householdId,selected:true,coverageHash};await persist('planned');}
      const fresh=toItems(await api.households.get({path:{householdId:entry.householdId}}));
      if(fresh.length!==1||fresh[0]?.householdId!==entry.householdId||!membershipOnly&&fresh[0].householdType!==intent.householdType)ambiguous();
-     const verified=coveredHousehold(fresh[0],intent.headClientId,intent.members,undefined,{matchRelationships:!membershipOnly});
+     const verified=coveredHousehold(fresh[0],intent.headClientId,intent.members,undefined,{matchRelationships:!membershipOnly,activeMembershipsOnly});
      if(!verified||hash(verified.coverage)!==coverageHash)ambiguous();
      await persist('verified');return {key:input.key,outcome:wasVerified?'already-present':'verified',household:verified.household};
     }
@@ -229,7 +244,7 @@ export function createHouseholds({api,store,ui}) {
      if(!createSeparateHousehold){
       const possible=existing.filter(h=>h.isActive===true&&(!reuseContainingHousehold||
         h.householdType===intent.householdType&&intent.members.every(m=>h.clients.some(c=>c.clientId===m.clientId))));
-      const matches=possible.map(model).filter(h=>equal(h,entry.target));
+      const matches=possible.map(row=>model(row)).filter(h=>equal(h,entry.target));
       if(matches.length>1)throw Error('Multiple matching households');
       current=matches[0];
      }
@@ -300,5 +315,20 @@ export function createHouseholds({api,store,ui}) {
    return {key:input.key,outcome:'not-applied'};
   });
  };
- return {read,resolveCreateNotApplied,create:(input,options)=>run('create',input,options),addMembers:input=>run('addMembers',input),endMembers:input=>run('endMembers',input),updateRelationships:input=>run('updateRelationships',input)};
+ const addWithHistory=createMembershipAdder({api,ui,store,scope,loadJournal,hash,id,member,snapshot,toItems,body,journalHead});
+ // Continue any pending full-snapshot add using its original journal and intent.
+ const includeMembers=async input=>{
+  fields(input,['key','householdId','headClientId','members']);
+  if(!validKey(input.key)||!Array.isArray(input.members))throw Error('Stable key and household members required');
+  const original=await store.withLock(scope,async()=>(await loadJournal()).find(e=>e.keyHash===hash(input.key)));
+  if(!original)return addWithHistory(input);
+  if(original.householdId!==input.householdId||journalHead(original)!==input.headClientId||!original.baseline||!original.target)throw Error('Household key conflicts with earlier intent');
+  const originalAdds=original.target.members.filter(m=>!original.baseline.members.some(old=>old.clientId===m.clientId));
+  const inputIds=new Set(input.members.map(m=>m.clientId));
+  if(originalAdds.some(m=>!inputIds.has(m.clientId))||input.members.some(m=>!original.target.members.some(v=>v.clientId===m.clientId)))throw Error('Requested members changed since the earlier household write');
+  const requested=input.members.filter(m=>originalAdds.some(v=>v.clientId===m.clientId));
+  const result=await run('addMembers',{...input,members:requested});
+  return {...result,added:result.outcome==='already-present'?0:requested.length};
+ };
+ return {read:householdId=>read(householdId,true),includeMembers,resolveCreateNotApplied,create:(input,options)=>run('create',input,options),addMembers:input=>run('addMembers',input),endMembers:input=>run('endMembers',input),updateRelationships:input=>run('updateRelationships',input)};
 }

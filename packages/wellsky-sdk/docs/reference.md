@@ -34,12 +34,12 @@ Runtime exports: `BusinessObjectsError`, `createBusinessObjectsInbox`, `Attachme
 | Login, session, file journal, uploads and goal case notes | [Browser index](../browser/index.d.mts) | Session lifecycle, attachment readiness and reauthentication signals, `uploadAttachment`, `createCaseNote` with optional source key |
 | BusinessObjects inbox | [BusinessObjects](../browser/business-objects.d.mts) | List delivered titles and download the newest match for each requested title. |
 | Client creation | [Client creation](../browser/client-creation.d.mts) | `create`, `lookup`, `resolveCreated`; no automatic demographic matching |
-| Household management | [Households](../browser/households.d.mts) | `create`, `read`, `addMembers`, `endMembers`, `updateRelationships`; head guards, date-aware membership-only reuse, separate creation and recovery |
+| Household management | [Households](../browser/households.d.mts) | `create`, `read`, `includeMembers` (new or returning members), `addMembers`, `endMembers`, and `updateRelationships`. A rejoin preserves previous membership periods. |
 | Client Notes, goals and action steps | [Case plans](../browser/case-plans.d.mts) | Create/update methods, supported value fields and record IDs |
 | Profile fields and Sex | [Client profile](../browser/client-profile.d.mts) | `read`, `update`, opt-in `onDiagnostic` write and verification events |
 | Calendar DOB | [Birth dates](../browser/date-of-birth.d.mts) | `read`, `validate`, `verify`, `update`, and [historical DOB staff-review reasons](profiles.md#backdated-entry-with-a-later-dob) |
 | Provider assessment defaults | [Discovery](../browser/program-discovery.d.mts) | `listAssessments`, `getProviderAssessments` |
-| Enrollment and household lifecycle | [Workflow](../browser/enrollment-workflow.d.mts) | Discovery, durable form revisions, `invalidateMetadata`, entry, `correctEntry`, `resolveEntryCorrection`, `adoptEnrollment`, `adoptHouseholdEnrollment`, `discoverHouseholdEnrollment`, `registerEntryRows`, native household/group identity, member additions, interim, `exitEnrollment`, `exitHousehold`, `getStatus` and `getHouseholdStatus` with the recorded discovery mode and original entry instant; `EntryExitType` and per-type `assessmentLocations` in [enrollments](enrollments.md) |
+| Enrollment and household lifecycle | [Workflow](../browser/enrollment-workflow.d.mts) | Discovery, durable form revisions, `invalidateMetadata`, entry, `correctEntry`, `resolveEntryCorrection`, `adoptEnrollment`, `adoptHouseholdEnrollment`, `discoverHouseholdEnrollment`, `registerEntryRows`, native household/group identity, opt-in concurrent member enrollments, interim, `exitEnrollment`, `exitHousehold`, `getStatus` and `getHouseholdStatus` with the recorded discovery mode and original entry instant; `EntryExitType` and per-type `assessmentLocations` in [enrollments](enrollments.md) |
 | Entry-date and exit UI ports | [Member entry](../browser/member-entry-date.d.mts), [exit](../browser/household-exit.d.mts) | Pre-attachment `validateMemberEntryDatePlan`, fresh cohort reads, all nine `EntryExitType` labels and targeted completion |
 | Services and recovery diagnostics | [Service recording](../browser/service-recording.d.mts) | `record`, `recordBulk`, Funding Sources, `RecoveryDiagnostic` |
 | SSVF conditional rules | [SSVF types](../browser/ssvf-rules.d.mts) | [Field rules](../SSVF.md) and dated option snapshots |
@@ -64,11 +64,11 @@ See [shelter contracts](../browser/shelters.d.mts), [shelter workflow](shelters.
 
 ### Current Living Situation
 
-`createCurrentLivingSituationRecorder` and `CurrentLivingSituationConflictError`: [contact guide](current-living-situation.md), [declarations](../browser/current-living-situation.d.mts). `record` creates one journaled row per meaningful contact and verifies exact dates, answers, and recordset identity.
+`createCurrentLivingSituationRecorder` and `CurrentLivingSituationConflictError`: [contact guide](current-living-situation.md), [declarations](../browser/current-living-situation.d.mts). `record` writes one standard assessment row per meaningful contact and verifies its dates, answers, and recordset ID.
 
 ### Coordinated Entry Events
 
-`createCoordinatedEntryEventRecorder` and `CoordinatedEntryEventConflictError`: [event guide](coordinated-entry-events.md), [declarations](../browser/coordinated-entry-event.d.mts). `record` creates one journaled CE Event row per event key through the standard assessment endpoint and verifies every answer, including provider locations and yes/no results.
+`createCoordinatedEntryEventRecorder` and `CoordinatedEntryEventConflictError`: [event guide](coordinated-entry-events.md), [declarations](../browser/coordinated-entry-event.d.mts). `record` creates one journaled CE Event row per event key through the standard assessment endpoint and verifies every answer, including provider locations and yes/no results. For a later referral result, `recordResult` writes a replacement and deactivates the original after the caller verifies visibility.
 
 ## Entry / Exit deletion
 

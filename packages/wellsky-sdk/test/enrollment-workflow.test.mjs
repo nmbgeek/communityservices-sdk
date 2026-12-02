@@ -79,7 +79,7 @@ function fixture(faults={}) {
   };
   const discovery={async getProviderAssessments({providerId}){return {providerId,defaults:['entry','interim'].map((phase,index)=>({location:index?'showHudInterim':'showHudEntry',resolution:'resolved',assessment:{assessmentId:index+1,code:phase.toUpperCase(),name:phase,assignedToAssessmentTab:true}}))};}};
   const helpers={async createInterimUpdate(input){if(!reviews.some(r=>r.reviewDate===input.reviewDate)){counts.review++;reviews.push({reviewId:60,type:'Update',reviewDate:input.reviewDate,clientIds:[input.clientId]});}return {outcome:'reconciled',snapshot:{reviews:structuredClone(reviews)}};}};
-  return {api,store,discovery,helpers,entries,reviews,rows,history,journal,counts,metadata,workflow:(options={})=>createEnrollmentWorkflow({api,store,discovery,helpers,...options})};
+  return {standardAssessmentWrites:false,api,store,discovery,helpers,entries,reviews,rows,history,journal,counts,metadata,workflow:(options={})=>createEnrollmentWorkflow({api,store,discovery,helpers,standardAssessmentWrites:false,...options})};
 }
 
 function exitFixture(faults={}) {
@@ -146,7 +146,7 @@ test('adopted entries can bind existing row IDs and correct them without creatin
  const input={key:'bind-existing',enrollmentKey:'adopted',clientId:1,rows:[{key:'existing-a',parentField:'ROWS',recordsetId:created.recordsetIds.a},{key:'existing-b',parentField:'ROWS',recordsetId:created.recordsetIds.b}]},before=structuredClone(f.counts);
  const result=await f.workflow().registerEntryRows(input);assert.deepEqual(result.recordsetIds,{'existing-a':created.recordsetIds.a,'existing-b':created.recordsetIds.b});assert.deepEqual(f.counts,before);
  assert.equal((await f.workflow().registerEntryRows({...input,rows:[...input.rows].reverse()})).outcome,'already-present');assert.deepEqual(f.counts,before);
- await f.workflow().correctEntry({key:'change-path',enrollmentKey:'adopted',clientId:1,subassessments:[{key:'existing-a',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}}}}]});assert.equal(f.rows.length,2);
+ await f.workflow().correctEntry({key:'change-path',rowWriteMode:'mobile-in-place',enrollmentKey:'adopted',clientId:1,subassessments:[{key:'existing-a',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}}}}]});assert.equal(f.rows.length,2);
  assert.equal(f.rows.find(r=>r.recordset_id===created.recordsetIds.a).sub_assessment_list.find(c=>c.virt_field_name==='TYPE').answer_value,'12');
  const after=structuredClone(f.counts);await f.workflow().registerEntryRows(input);assert.deepEqual(f.counts,after);
  await assert.rejects(f.workflow().registerEntryRows({...input,rows:[{...input.rows[0],recordsetId:created.recordsetIds.b}]}),e=>e.code==='ROW_REGISTRATION_INTENT_CONFLICT'&&e.committed===false);
@@ -286,7 +286,7 @@ test('entry correction updates scalars and existing rows, clears values and pres
  const f=exitFixture();f.metadata.push(question(9,'YESNO','yes_no'));
  const entry=entryInput();delete entry.assessment.notApplicable.OPTIONAL;entry.assessment.answers.OPTIONAL={value:'Old location'};entry.assessment.answers.YESNO={value:true};
  const workflow=()=>f.workflow({yesNoWrites:'standard',writeLabel:(_q,o)=>o.name}),created=await workflow().createEnrollment(entry),ids=created.recordsetIds;
- const input={key:'path-change',enrollmentKey:'entry-1',clientId:1,answers:{TOTAL:{value:12},YESNO:{value:false}},clear:['OPTIONAL'],subassessments:[{key:'a',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}}},clear:['AMOUNT']},{key:'b',parentField:'ROWS',answers:{TYPE:{option:{code:'A'}}}}]};
+ const input={key:'path-change',rowWriteMode:'mobile-in-place',enrollmentKey:'entry-1',clientId:1,answers:{TOTAL:{value:12},YESNO:{value:false}},clear:['OPTIONAL'],subassessments:[{key:'a',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}}},clear:['AMOUNT']},{key:'b',parentField:'ROWS',answers:{TYPE:{option:{code:'A'}}}}]};
  const result=await workflow().correctEntry(input);assert.deepEqual(result.recordsetIds,ids);assert.equal(f.rows.length,2);
  assert.equal(f.rows.find(r=>r.recordset_id===ids.a).sub_assessment_list.find(q=>q.virt_field_name==='TYPE').answer_value,'12');
  assert.equal(f.rows[0].sub_assessment_list.find(q=>q.virt_field_name==='START').answer_value,entryDate);
@@ -296,6 +296,21 @@ test('entry correction updates scalars and existing rows, clears values and pres
  const reverse={...input,key:'path-change-back',answers:{TOTAL:{value:0},OPTIONAL:{value:'Old location'},YESNO:{value:true}},clear:[],subassessments:[{key:'a',parentField:'ROWS',answers:{TYPE:{option:{code:'A'}}}},{key:'b',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}}}}]};
  await workflow().correctEntry(reverse);assert.equal(f.history.filter(h=>h.field==='YESNO').at(-1).value,'Yes');assert.equal(f.rows.length,2);
  const after=structuredClone(f.counts);await workflow().correctEntry(input);await workflow().createEnrollment(entry);assert.deepEqual(f.counts,after);
+});
+test('a new mixed entry correction requires explicit permission for the mobile row update',async()=>{
+ const f=exitFixture();
+ await f.workflow().createEnrollment(entryInput());
+ const input={key:'row-opt-in',enrollmentKey:'entry-1',clientId:1,answers:{TOTAL:{value:12}},subassessments:[{key:'a',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}}}}]};
+ const before=structuredClone(f.counts);
+ for(const request of [input,{...input,rowWriteMode:'standard'}]){
+  await assert.rejects(f.workflow().correctEntry(request),e=>e.code==='WORKFLOW_CONFIGURATION_INVALID'&&e.committed===false&&e.fields.includes('rowWriteMode'));
+  assert.equal(await f.workflow().getStatus({clientId:1,key:input.key}),null);
+  assert.deepEqual(f.counts,before);
+ }
+ assert.equal((await f.workflow().correctEntry({...input,rowWriteMode:'mobile-in-place'})).outcome,'verified');
+ const after=structuredClone(f.counts);
+ assert.equal((await f.workflow().correctEntry(input)).outcome,'already-present');
+ assert.deepEqual(f.counts,after);
 });
 test('entry correction preflights unsupported row types and unknown row keys before scalar writes',async()=>{
  for(const patch of [{key:'missing',parentField:'ROWS',answers:{TYPE:{option:{code:'A'}}}},{key:'a',parentField:'wrong',answers:{TYPE:{option:{code:'A'}}}}]){
@@ -312,19 +327,20 @@ test('unsupported provider or yes/no row patches fail before any requested scala
 test('entry correction refuses unexpected changes to another row and never resends the uncertain patch',async()=>{
  const f=exitFixture();await f.workflow().createEnrollment(entryInput());const write=f.api.assessmentsMobile.addAnswer;
  f.api.assessmentsMobile.addAnswer=async input=>{await write(input);f.rows[1].sub_assessment_list.find(c=>c.virt_field_name==='AMOUNT').answer_value='999';};
- const input={key:'correct',enrollmentKey:'entry-1',clientId:1,subassessments:[{key:'a',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}}}}]};
+ const input={key:'correct',rowWriteMode:'mobile-in-place',enrollmentKey:'entry-1',clientId:1,subassessments:[{key:'a',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}}}}]};
  await assert.rejects(f.workflow().correctEntry(input),/uncertain entry correction/);const before=structuredClone(f.counts);await assert.rejects(f.workflow().correctEntry(input),/uncertain entry correction/);assert.deepEqual(f.counts,before);
 });
 test('entry correction reconciles lost scalar and row acknowledgements without duplicate rows',async()=>{
  const faults={},f=exitFixture(faults);await f.workflow().createEnrollment(entryInput());faults.lostStandardResponse=true;faults.lostRowsResponse=true;
- const input={key:'correct',enrollmentKey:'entry-1',clientId:1,answers:{TOTAL:{value:12}},subassessments:[{key:'a',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}}}}]},workflow=()=>f.workflow({writeLabel:(_q,o)=>o.name});
+ const input={key:'correct',rowWriteMode:'mobile-in-place',enrollmentKey:'entry-1',clientId:1,answers:{TOTAL:{value:12}},subassessments:[{key:'a',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}}}}]},workflow=()=>f.workflow({writeLabel:(_q,o)=>o.name});
  await workflow().correctEntry(input);const before=structuredClone(f.counts);await workflow().correctEntry(input);assert.deepEqual(f.counts,before);assert.equal(f.rows.length,2);
 });
 test('partial entry row correction stays pending and never replays the patch',async()=>{
  const faults={},f=exitFixture(faults);await f.workflow().createEnrollment(entryInput());faults.partialCorrection=true;
- const input={key:'correct',enrollmentKey:'entry-1',clientId:1,subassessments:[{key:'a',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}},RECEIVING:{option:{code:'YES'}}}}]},workflow=()=>f.workflow({writeLabel:(_q,o)=>o.name});
+ const input={key:'correct',rowWriteMode:'mobile-in-place',enrollmentKey:'entry-1',clientId:1,subassessments:[{key:'a',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}},RECEIVING:{option:{code:'YES'}}}}]},workflow=()=>f.workflow({writeLabel:(_q,o)=>o.name});
  await assert.rejects(workflow().correctEntry(input),/uncertain entry correction/);const before=structuredClone(f.counts);
- await assert.rejects(workflow().correctEntry(input),/uncertain entry correction/);await assert.rejects(workflow().createEnrollment(entryInput()),/unfinished workflow/);assert.deepEqual(f.counts,before);assert.equal(f.rows.length,2);
+ const {rowWriteMode,...legacyInput}=input;
+ await assert.rejects(workflow().correctEntry(legacyInput),/uncertain entry correction/);await assert.rejects(workflow().createEnrollment(entryInput()),/unfinished workflow/);assert.deepEqual(f.counts,before);assert.equal(f.rows.length,2);
 });
 
 test('original entry retries accept a verified correction of an originally blank mandatory lookup',async()=>{
@@ -353,7 +369,7 @@ test('path correction rejects yes/no clears and edits supported fields and two e
   {key:'ce-entry',parentField:ce,answers:{SVP_HUD_COORDINATEDENTRYASSESSSTART:{value:at},SVP_HUD_COORDENTRYASSESS_ASSESSLOCATION:{option:{code:'OLD'}},SVP_HUD_COORDENTRYASSESS_ASSESSTYPE:{option:{code:'OLD'}},SVP_HUD_COORDENTRYASSESS_ASSESSLEVEL:{option:{code:'OLD'}},SVP_HUD_COORDENTRYASSESS_PRIORITYSTATUS:{option:{code:'OLD'}}}},
  ]}};
  const workflow=()=>f.workflow({yesNoWrites:'standard',writeLabel:(_q,o)=>o.name}),created=await workflow().createEnrollment(entry);
- const beforeRows=structuredClone(f.rows),input={key:'eviction-path',enrollmentKey:'entry-1',clientId:1,answers:{TYPEOFLIVINGSITUATION:{option:{code:'NEW'}},HUD_LENGTHOFSTAY:{option:{code:'NEW'}},HPTARGETINGSCORETOTAL:{value:12},HUD_LENGTHSTAY_LESS7NIGHTS:{value:false}},clear:clearFields,subassessments:[
+ const beforeRows=structuredClone(f.rows),input={key:'eviction-path',rowWriteMode:'mobile-in-place',enrollmentKey:'entry-1',clientId:1,answers:{TYPEOFLIVINGSITUATION:{option:{code:'NEW'}},HUD_LENGTHOFSTAY:{option:{code:'NEW'}},HPTARGETINGSCORETOTAL:{value:12},HUD_LENGTHSTAY_LESS7NIGHTS:{value:false}},clear:clearFields,subassessments:[
   {key:'cls-entry',parentField:cls,answers:{SVP_HUD_CLS_CURRENTLIVINGSIT:{option:{code:'NEW'}}},clear:['SVP_HUD_CLS_LOCATIONDETAILS']},
   {key:'ce-entry',parentField:ce,answers:{SVP_HUD_COORDENTRYASSESS_ASSESSLEVEL:{option:{code:'NEW'}}}},
  ]};
@@ -521,6 +537,22 @@ test('interim closes only the changed row and repeat entry remains reconcilable'
   assert.equal(f.rows.find(r=>r.recordset_id===entry.recordsetIds.b).sub_assessment_list.find(q=>q.virt_field_name==='END').answer_value,null);
   const before=structuredClone(f.counts);assert.equal((await f.workflow().createInterim(input)).outcome,'already-present');assert.equal((await f.workflow().createEnrollment(entryInput())).outcome,'already-present');assert.deepEqual(f.counts,before);
   assert.equal(f.history.filter(h=>h.field==='TOTAL'&&Date.parse(h.date)===Date.parse(entryDate))[0].value,'0');
+});
+test('a new standard interim requires an explicit mobile in-place choice before an end-date write',async()=>{
+  const f=fixture(),entry=await f.workflow().createEnrollment(entryInput());
+  const workflow=createEnrollmentWorkflow({api:f.api,store:f.store,discovery:f.discovery,helpers:f.helpers});
+  const input={key:'end-date',enrollmentKey:'entry-1',clientId:1,reviewDate,assessment:{
+    answers:{TOTAL:{value:1000}},notApplicable:{OPTIONAL:'Not applicable'},
+    endDates:[{parentField:'ROWS',recordsetId:entry.recordsetIds.a,startDateField:'START',endDateField:'END',endDate:'2026-10-21T16:00:00Z'}],
+  }};
+  const before=structuredClone(f.counts);
+  await assert.rejects(workflow.createInterim(input),e=>e.code==='WORKFLOW_CONFIGURATION_INVALID'&&e.fields.includes('rowWriteMode'));
+  assert.deepEqual(f.counts,before);
+  assert.equal(await workflow.getStatus({clientId:1,key:input.key}),null);
+  input.assessment.rowWriteMode='mobile-in-place';
+  assert.equal((await workflow.createInterim(input)).outcome,'verified');
+  assert.equal(f.counts.endDates,1);
+  assert.equal(f.counts.standard,1);
 });
 test('interim requires a verified entry and valid closure target before review creation',async()=>{
   const f=fixture(),input={key:'review',enrollmentKey:'entry-1',clientId:1,reviewDate,assessment:{answers:{TOTAL:{value:1000}},notApplicable:{OPTIONAL:'Not applicable'},carryForward:['ROWS']}};
@@ -744,7 +776,7 @@ test('standard yes/no lost acknowledgement reconciles; an unknown outcome stays 
  await assert.rejects(f.standard().createEnrollment(f.input),error=>error.step==='yesno'&&error.reason==='uncertain write requires reconciliation'&&/without acknowledgement/.test(error.cause.message));
  await assert.rejects(f.standard().createEnrollment(f.input),error=>error.step==='yesno');
  assert.equal(f.standardBodies.length,1);assert.ok(f.mobileBodies.flat().every(q=>q.question_type!=='yes_no'));
- await assert.rejects(f.workflow().createEnrollment(f.input),/yes\/no write mode changed/);assert.equal(f.mobileBodies.length,1);
+ await assert.rejects(f.workflow({yesNoWrites:'mobile'}).createEnrollment(f.input),/yes\/no write mode changed/);assert.equal(f.mobileBodies.length,1);
 });
 test('standard yes/no mode cannot reconcile a journal started in mobile mode',async()=>{
  const f=standardFixture(),submit=f.api.assessmentsMobile.addAnswer;
@@ -1208,4 +1240,86 @@ test('individual entry verifies the matching earlier DOB and pins its revision a
  earlier.date='2026-10-18T16:00:00Z';
  await assert.rejects(run(),{code:'DOB_HISTORY_CONFLICT'});
  assert.equal(f.counts.enrollment,1);assert.equal(f.birthWrites(),0);
+});
+
+for(const [scenario,options] of [
+ ['default workflow',{}],
+ ['standard workflow configured with Get Help’s previous subset of standard row groups',{standardAssessmentWrites:true,standardSubassessmentFields:['OTHER']}],
+])test(scenario+' records scalar, yes/no, provider and nested answers through standard assessments', async () => {
+ const f=fixture(), request=entryInput();
+ f.metadata.push(question(40,'FLAG','yes_no',{mandatory:true}),question(42,'PROGRAM','provider'));
+ request.assessment.answers.FLAG={value:false};
+ request.assessment.answers.PROGRAM={value:18};
+ const submit=f.api.assessments.create.bind(f.api.assessments),bodies=[];
+ f.api.assessments.create=async args=>{
+  bodies.push(structuredClone(args.body));
+  const parents=args.body.filter(q=>q.question_type==='sub_assessment');
+  await submit({...args,body:args.body.filter(q=>q.question_type!=='sub_assessment')});
+  for(const parent of parents)for(const row of parent.subAssessmentQuestionAnswers){
+   assert.deepEqual(Object.keys(row),['subAssessments']);
+   const children=f.metadata.find(q=>q.fieldName===parent.virt_field_name).children;
+   f.rows.push({parentField:parent.virt_field_name,recordset_id:200+f.rows.length,sub_assessment_list:
+    row.subAssessments.map(cell=>{
+     const meta=children.find(c=>c.fieldName===cell.virt_field_name);
+     const stored=meta.questionType==='lookup'?String(meta.options.find(o=>o.name===cell.answer_value).id):cell.answer_value;
+     return {...cell,answer_value:stored||null};
+    })});
+  }
+ };
+ f.api.assessmentsMobile.addAnswer=async()=>assert.fail('unexpected mobile write');
+ const workflow=createEnrollmentWorkflow({api:f.api,discovery:f.discovery,helpers:f.helpers,store:f.store,writeLabel:(_q,o)=>o.name,...options});
+ const result=await workflow.createEnrollment(request);
+ assert.equal(result.outcome,'verified');
+ assert.equal(bodies.length,2);
+ assert.ok(bodies.every(body=>body.some(q=>q.virt_field_name==='FLAG'&&q.answer_value==='No')));
+ assert.ok(bodies[0].some(q=>q.virt_field_name==='PROGRAM'&&q.answer_value==='18'));
+ assert.equal(bodies[1].find(q=>q.virt_field_name==='ROWS').subAssessmentQuestionAnswers[0].subAssessments[0].answer_value,'A');
+ assert.equal((await workflow.createEnrollment(request)).outcome,'already-present');
+ assert.equal(bodies.length,2);
+ // Get Help stored the scalar switch and list of standard row groups separately.
+ const entry=[...f.journal.values()].flat().find(r=>r.key===request.key);
+ delete entry.answerWriteRoute;
+ entry.standardAssessmentWrites=true;
+ entry.standardSubassessmentFields=['ROWS'];
+ assert.equal((await workflow.createEnrollment(request)).outcome,'already-present');
+ assert.equal(bodies.length,2);
+});
+
+test('new default resumes an older uncertain mobile journal without posting to either writer', async () => {
+ const f=fixture({noRowsCommit:true}),input=entryInput();
+ await assert.rejects(f.workflow().createEnrollment(input),error=>error.step==='rows');
+ for(const records of f.journal.values())for(const record of records)delete record.answerWriteRoute;
+ const counts={...f.counts};
+ const workflow=createEnrollmentWorkflow({api:f.api,discovery:f.discovery,helpers:f.helpers,store:f.store});
+ await assert.rejects(workflow.createEnrollment(input),error=>error.step==='rows'&&error.committed==='unknown');
+ assert.deepEqual(f.counts,counts);
+});
+
+test('changed required lookup blocks the standard row append', async () => {
+ const f=fixture(), input=entryInput();
+ f.metadata.push(question(77,'REQUIRED','lookup',{mandatory:true,options:[option(91,'ONE'),option(92,'TWO')]}));
+ input.assessment.answers.REQUIRED={option:{code:'ONE'}};
+ const original=f.api.assessments.create;
+ const append=[];
+ const get=f.api.assessments.get;
+ let readsAfterWrite=0;
+ f.api.assessments.get=async options=>{
+  if(f.counts.standard&&++readsAfterWrite===2) f.history.push({field:'REQUIRED',value:'92',date:entryDate});
+  return get(options);
+ };
+ f.api.assessments.create=async args=>{
+  if(args.body.some(q=>q.question_type==='sub_assessment'))append.push(args);
+  return original(args);
+ };
+ const run=createEnrollmentWorkflow({api:f.api,store:f.store,helpers:f.helpers,discovery:f.discovery,writeLabel:(_q,o)=>o.name});
+ await assert.rejects(run.createEnrollment(input), /required standard assessment answer changed/);
+ assert.equal(append.length,0);
+ assert.equal(f.history.at(-1).value,'92');
+});
+test('standard scalar preflight refuses a rebound question ID before creating an Entry',async()=>{
+ const f=fixture(),get=f.api.assessments.get;
+ f.api.assessments.get=async args=>(await get(args)).map(q=>q.virt_field_name==='TOTAL'?{...q,question_id:901}:q);
+ const run=createEnrollmentWorkflow({api:f.api,store:f.store,helpers:f.helpers,discovery:f.discovery,writeLabel:(_q,o)=>o.name});
+ await assert.rejects(run.createEnrollment(entryInput()),/conflict with stored answers/);
+ assert.equal(f.counts.enrollment,0);
 });
