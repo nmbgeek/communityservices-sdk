@@ -1096,8 +1096,12 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     record.entryDates??={};record.entryDateInputs??={};
     for(const clientId of ids){
      const target={clientId,enrollmentId:record.members[clientId].enrollmentId},snapshot=await enrollmentSession.readEnrollment(target);
+     let writeError;
+     const uncertainDate=cause=>new EnrollmentWorkflowError('uncertain member entry date requires reconciliation',{
+      step:'memberEntryDate',status:record.entryDateWriteStatus?.[clientId],cause,
+     });
      if(restDate(snapshot.projectStartDate)!==restDate(input.entryDate)){
-      if(record.entryDates[clientId])fail('uncertain member entry date requires reconciliation');
+      if(record.entryDates[clientId])throw uncertainDate();
       const cohort=[];
       for(const id of cohortIds){
        const enrollmentId=catalog[id]?.enrollmentId??record.members[id].enrollmentId,current=await enrollmentSession.readEnrollment({clientId:id,enrollmentId});
@@ -1107,10 +1111,23 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
       const change={...target,providerId:context.providerId,type:context.type,entryDate:input.entryDate,cohort};
       await memberEntryDatePort.validateMemberEntryDate(change);
       record.entryDates[clientId]='attempted';record.entryDateInputs[clientId]=change;await persist();
-      operation.attempted=true;try{await memberEntryDatePort.saveMemberEntryDate(change);}catch{/* Resolve only through readback; never replay the date update. */}
+      operation.attempted=true;
+      try{await memberEntryDatePort.saveMemberEntryDate(change);}
+      catch(error){
+       writeError=error;
+       const {status}=correctionFailureDetails(error);
+       if(status!==undefined){(record.entryDateWriteStatus??={})[clientId]=status;await persist();}
+      }
      }
-     if(record.entryDates[clientId]==='attempted'&&record.entryDateInputs[clientId])await memberEntryDatePort.validateMemberEntryDate(record.entryDateInputs[clientId]);
-     const fresh=await readTarget(target);if(!wasVerified&&fresh.exits?.filter(e=>e.clientId===clientId&&e.enrollmentId===target.enrollmentId&&e.projectExitDate===null).length!==1)fail('new member must remain enrolled');
+     let fresh;
+     try{
+      if(record.entryDates[clientId]==='attempted'&&record.entryDateInputs[clientId])await memberEntryDatePort.validateMemberEntryDate(record.entryDateInputs[clientId]);
+      fresh=await readTarget(target);
+     }catch(readError){
+      if(writeError)throw uncertainDate(new AggregateError([writeError,readError],'Member entry date write and verification failed'));
+      throw readError;
+     }
+     if(!wasVerified&&fresh.exits?.filter(e=>e.clientId===clientId&&e.enrollmentId===target.enrollmentId&&e.projectExitDate===null).length!==1)fail('new member must remain enrolled');
      await preserve();record.entryDates[clientId]='verified';await persist();
     }
     for(const member of input.members){record.members[member.clientId]=await run('entry',toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,...memberEvidence(member.clientId),findEnrollment:findMember(member.clientId)});await persist();}

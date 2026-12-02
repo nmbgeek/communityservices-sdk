@@ -396,6 +396,18 @@ test('later entry refuses invalid plans, existing members, root dates and unavai
 test('lost successful entry-date response reconciles once and a noncommitted date never retries',async()=>{
  for(const commits of [true,false]){const faults=commits?{lostDateResponse:true}:{dateNoCommit:true},f=fixture(faults);await f.workflow().createHouseholdEnrollment(entryInput());if(commits){await f.workflow().addHouseholdMembers(additionInput());await f.workflow().addHouseholdMembers(additionInput());}else{await assert.rejects(f.workflow().addHouseholdMembers(additionInput()));const before=structuredClone(f.counts);faults.dateNoCommit=false;await assert.rejects(f.workflow().addHouseholdMembers(additionInput()),/uncertain member entry date/);assert.deepEqual(f.counts,before);f.entries.find(e=>e.clientId===3).projectStartDate=childEntryDate;await f.workflow().addHouseholdMembers(additionInput());}assert.equal(f.additionCounts.date,1);assert.equal(f.counts.attach,2);assert.equal(f.clients.get(3).rows.length,2);}
 });
+test('an unverified member date preserves the original HTTP failure across a restart without replay',async()=>{
+ const f=fixture();
+ await f.workflow().createHouseholdEnrollment(entryInput());
+ const denied=Object.assign(new Error('private upstream detail'),{status:401,kind:'auth'});let attempts=0;
+ f.api.enrollments.updateEntryAssessment=async()=>{attempts++;throw denied;};
+ const check=error=>error.code==='UNCERTAIN_MEMBER_ENTRY_DATE_REQUIRES_RECONCILIATION'&&
+  error.committed==='unknown'&&error.status===401&&error.step==='memberEntryDate';
+ await assert.rejects(f.workflow().addHouseholdMembers(additionInput()),error=>check(error)&&error.cause.errors[0]===denied);
+ await assert.rejects(f.workflow().addHouseholdMembers(additionInput()),check);
+ assert.equal(attempts,1);
+ assert.equal(JSON.stringify([...f.journal.values()]).includes(denied.message),false);
+});
 test('a partial multi-member date stage preserves the completed date and blocks replay of the uncertain one',async()=>{
  const faults={dateNoCommitClient:4},f=fixture(faults);await f.workflow().createHouseholdEnrollment(entryInput());await assert.rejects(f.workflow().addHouseholdMembers(additionInput([3,4])));assert.equal(Date.parse(f.entries.find(e=>e.clientId===3).projectStartDate),Date.parse(childEntryDate));assert.equal(Date.parse(f.entries.find(e=>e.clientId===4).projectStartDate),Date.parse(entryDate));assert.equal(f.clients.get(3).rows.length,0);assert.equal(f.additionCounts.date,2);
  await assert.rejects(f.workflow().addHouseholdMembers(additionInput([3,4])),/uncertain member entry date/);assert.equal(f.additionCounts.date,2);f.entries.find(e=>e.clientId===4).projectStartDate=childEntryDate;const result=await f.workflow().addHouseholdMembers(additionInput([3,4]));assert.deepEqual(result.members.map(m=>m.clientId),[3,4]);assert.equal(f.additionCounts.date,2);assert.equal(f.counts.attach,2);
