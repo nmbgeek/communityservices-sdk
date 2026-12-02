@@ -9,6 +9,7 @@ import {expectedExitDetails} from './exit-details.mjs';
 import {createEntryCorrector,correctionFailureDetails} from './entry-correction.mjs';
 import {createEntryRowRegistrar} from './entry-row-registration.mjs';
 import {coveredHousehold} from './households.mjs';
+import {isNativeRejoinDate} from './household-rejoin.mjs';
 import {createHouseholdEnrollmentDiscovery} from './household-enrollment-discovery.mjs';
 import {workflowErrorCode} from './workflow-error-codes.mjs';
 import {createHash} from 'node:crypto';
@@ -887,15 +888,18 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     const people=activeMembershipsOnly?household[0].clients.filter(p=>p?.isActive!==false):household[0].clients;
     if(new Set(people.map(p=>p.clientId)).size!==people.length){
      const requested=ids.map(clientId=>({clientId,dateJoined:catalog[clientId]?.entryDate??context.entryDate}));
-     // The native Re-join Household date picker stores a date-only membership at 12:00Z.
-     // For a returning member's addition on that date, compare it on the CE's calendar day.
-     // Original intervals, entry times, active flags and overlap checks still apply.
+     // A native date-only rejoin can read back later than an Entry on that day.
+     // Only admit the earlier Entry when a prior interval and the native join are known.
      const additionDate = restDate(context.entryDate);
-     const nativeJoinTimeOnAdditionDay = new Date(additionDate).toISOString().slice(0, 10) + 'T12:00:00.000Z';
+     const requestedDate = new Date(additionDate).toISOString();
+     const membershipScope = JSON.stringify([tenantScope, 'household-management']);
+     const membershipRecords = kind === 'addition'
+      ? await store.withLock(membershipScope, () => store.read(membershipScope)) : [];
      const clients = kind !== 'addition' ? people : people.map(person => {
       if (!ids.includes(person.clientId) || person.dateLeft || person.isActive !== true) return person;
       const joined = restDate(person.dateJoined);
-      if (!Number.isFinite(joined) || joined <= additionDate || new Date(joined).toISOString() !== nativeJoinTimeOnAdditionDay) return person;
+      if (!Number.isFinite(joined) || joined <= additionDate ||
+       !isNativeRejoinDate(membershipRecords, context.householdId, person.clientId, new Date(joined).toISOString(), requestedDate)) return person;
       const hadEarlierMembership = people.some(prior =>
        prior.clientId === person.clientId && prior.isActive === true && prior.dateLeft && restDate(prior.dateLeft) < additionDate
       );

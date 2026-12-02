@@ -1,3 +1,13 @@
+// Native Re-join uses a date picker. Keep the exact REST timestamp it produced so
+// an earlier Entry on that calendar day can use the verified interval across workflows.
+export function isNativeRejoinDate(records, householdId, clientId, joined, requested) {
+  if (joined.slice(0, 10) !== requested.slice(0, 10)) return false;
+  // Older integrations recognized native 12:00Z joins without a per-member receipt.
+  return joined.endsWith('T12:00:00.000Z') || records.some(record =>
+    record?.householdId === householdId && record.finished?.includes(clientId) &&
+    record.rejoinedAt?.[clientId] === joined);
+}
+
 /** Append a membership interval without resending an ended row through WellSky's household PUT.
  * WellSky identifies PUT rows by client ID; duplicate IDs in one payload overwrite history.
  * Read the complete household before each saved step and reconcile an attempted write by reading.
@@ -99,7 +109,7 @@ export function createMembershipAdder({
             "HOUSEHOLD_MEMBERSHIP_AMBIGUOUS",
             "Several active memberships match the requested person",
           );
-        const nativeJoinOnRequestedDay = current()[0]?.dateJoined === day(target.dateJoined) + "T12:00:00.000Z"
+        const nativeJoinOnRequestedDay = current().length === 1 && isNativeRejoinDate(entries, householdId, target.clientId, current()[0].dateJoined, target.dateJoined)
           && previous.some(m => m.isActive && m.dateEnded && day(m.dateEnded) < day(target.dateJoined));
         if (record.attempt?.clientId !== target.clientId && current().some(m => m.dateJoined > target.dateJoined) && !nativeJoinOnRequestedDay)
           fail(
@@ -128,7 +138,7 @@ export function createMembershipAdder({
             newInterval.head === false &&
             newInterval.relationship === target.relationship &&
             (attempt.rejoin
-              ? newInterval.dateJoined === day(target.dateJoined) + "T12:00:00.000Z" || newInterval.dateJoined === target.dateJoined
+              ? day(newInterval.dateJoined) === day(target.dateJoined)
               : newInterval.dateJoined === target.dateJoined) &&
             hash(household.householdType) === attempt.typeHash &&
             membersHash(omit(household.members, newInterval)) === attempt.before
@@ -207,6 +217,8 @@ export function createMembershipAdder({
         (record.memberHistory ??= {})[target.clientId] = membersHash(
           household.members.filter(m => m.clientId === target.clientId)
         );
+        if (record.attempt.rejoin)
+          (record.rejoinedAt ??= {})[target.clientId] = current()[0].dateJoined;
         record.finished.push(target.clientId);
         delete record.attempt;
         record.stage = "planned";

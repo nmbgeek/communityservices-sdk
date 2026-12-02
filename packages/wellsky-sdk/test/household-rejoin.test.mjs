@@ -27,7 +27,7 @@ function fixture(){
    },
   }};
  const ui={confirmNoHouseholds:async()=>false,rejoinMember:async(member,beforeSave)=>{
-  calls.push(['rejoin',member.clientId]);await beforeSave();clients.push(row(member.clientId,noon));
+  calls.push(['rejoin',member.clientId]);await beforeSave();clients.push(row(member.clientId,data.nativeJoinTime??noon));
   data.afterSave?.();
  }};
  const store=createInMemoryGwtMutationStore();
@@ -84,4 +84,25 @@ test('only a native date-only return can cover an earlier Entry on its calendar 
  f.clients[2].dateJoined=noon;
  assert.equal((await f.helper.includeMembers(input)).added,1);
  assert.deepEqual(f.calls,[['update',13]]);
+});
+
+
+test('the original native attempt reconciles Eastern noon and pins the observed interval for other keys',async()=>{
+ const f=fixture();
+ const winterDate='2026-11-30T09:00:00Z',winterNoon='2026-11-30T17:00:00Z';
+ const batch={...input,members:input.members.map(m=>({...m,dateJoined:winterDate}))};
+ f.data.nativeJoinTime=winterNoon;
+ f.data.afterSave=()=>{f.data.online=false;};
+ await assert.rejects(f.helper.includeMembers(batch),/REST unavailable/);
+ f.data.online=true;
+ const resumed=await f.helper.includeMembers(batch);
+ assert.equal(resumed.added,1);
+ assert.deepEqual(f.calls,[['rejoin',12],['update',13]]);
+ assert.equal((await f.helper.includeMembers(batch)).outcome,'already-present');
+ assert.equal((await f.helper.includeMembers({...batch,key:'another-check'})).outcome,'already-present');
+ assert.equal(f.clients.filter(r=>r.clientId===12).length,2);
+ assert.equal(f.clients.find(r=>r.clientId===13).dateJoined,new Date(winterDate).toISOString());
+ f.clients.find(r=>r.clientId===12&&!r.dateLeft).dateJoined='2026-11-30T18:00:00Z';
+ await assert.rejects(f.helper.includeMembers(batch),{code:'HOUSEHOLD_MEMBERSHIP_CHANGED'});
+ assert.equal(f.calls.length,2);
 });

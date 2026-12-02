@@ -760,3 +760,30 @@ test('household entry pins the earlier DOB revision for each member before enrol
  await assert.rejects(run(),{code:'DOB_HISTORY_CONFLICT'});
  assert.equal(f.counts.entry,1);assert.equal(f.counts.attach,1);assert.equal(f.writes.size,0);
 });
+
+
+test('an earlier member Entry on the native rejoin day accepts the exact journaled interval',async()=>{
+ const entryAt='2026-11-30T09:00:00Z',storedJoin='2026-11-30T17:00:00.000Z';
+ for(const [joined,receipt,permitted] of [
+  [storedJoin,storedJoin,true],
+  ['2026-11-30T12:00:00.000Z',undefined,true],
+  [storedJoin,undefined,false],
+  [storedJoin,'2026-11-29T17:00:00.000Z',false],
+ ]){
+  const f=fixture();await f.workflow().createHouseholdEnrollment(entryInput());
+  const current=f.household.clients.find(c=>c.clientId===3);
+  f.household.clients.push({...current,dateLeft:'2026-11-25T17:00:00Z'});
+  current.dateJoined=joined;
+  if(receipt)f.journal.set(JSON.stringify([testTenant,'household-management']),[{householdId:30,finished:[3],rejoinedAt:{3:receipt}}]);
+  const plan=additionInput();plan.entryDate=entryAt;
+  plan.members[0].assessment.subassessments=[row('a',entryAt),row('b',entryAt)];
+  if(permitted){
+   const result=await f.workflow().addHouseholdMembers(plan);
+   assert.equal(result.members[0].effectiveDate,new Date(entryAt).toISOString());
+  }else{
+   const before=structuredClone(f.counts);
+   await assert.rejects(f.workflow().addHouseholdMembers(plan),/member is not active in household at entry/);
+   assert.deepEqual(f.counts,before);
+  }
+ }
+});
