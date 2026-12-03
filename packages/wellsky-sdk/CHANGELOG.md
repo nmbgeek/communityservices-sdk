@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.0 - 2026-12-03
 
 - Track standard Entry row replacements by their original logical key. Verify provider visibility before deactivating the old row and return the active recordset ID on replay (#32).
 - Read back Interim Review dates and displayed clock options after participant selection for individual and household reviews (#33).
