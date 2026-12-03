@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.2 - 2026-12-03
+
+- Read clock option labels as strings when preparing individual and household Interim Reviews. This fixes the false “Review date option missing or ambiguous (Hour)” error before Save (#33).
+
 ## 0.18.1 - 2026-12-03
 
 - Entry corrections and Coordinated Entry referral results verify replacement rows with the configured account, including an administrator account. A separate provider visibility check is optional.

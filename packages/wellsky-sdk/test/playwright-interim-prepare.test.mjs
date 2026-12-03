@@ -66,11 +66,17 @@ async function reviewDatePage(t){
   <input aria-label="Review Date Month" value="12">
   <input aria-label="Review Date Day" value="31">
   <input aria-label="Review Date Year" value="2027">
-  <select aria-label="Review Date Hour"><option value="0">12</option><option value="9">09</option></select>
+  <select aria-label="Review Date Hour"><option value="0">12</option><option value="8">8</option><option value="9">09</option></select>
   <select aria-label="Review Date Minute"><option value="0">00</option><option value="7">07</option></select>
   <select aria-label="Review Date Second"><option value="0">00</option><option value="5">5</option></select>
   <select aria-label="Review Date AM/PM"><option value="0">AM</option><option value="1">PM</option></select>
   <script>
+   // The training page returns option elements even when Array.from receives a label mapper.
+   const arrayFrom=Array.from;
+   Array.from=function(items,...args){
+    if(items instanceof HTMLOptionsCollection)return arrayFrom.call(this,items);
+    return arrayFrom.call(this,items,...args);
+   };
    const [month,day,year]=document.querySelectorAll('input');
    for(const field of [month,day,year])field.addEventListener('change',()=>{
     field.value=String(Number(field.value));
@@ -80,19 +86,19 @@ async function reviewDatePage(t){
   </script>`);
  return page;
 }
-for(const {clientIds,instant,date} of [
- {clientIds:[1],instant:'2027-03-10T02:07:05Z',date:['3','9','2027']},
- {clientIds:[1,2],instant:'2028-03-01T02:07:05Z',date:['2','29','2028']},
+for(const {clientIds,instant,date,hour,method} of [
+ {clientIds:[1],instant:'2027-03-10T01:07:05Z',date:['3','9','2027'],hour:'8',method:'createEntryExitReview'},
+ {clientIds:[1,2],instant:'2028-03-01T02:07:05Z',date:['2','29','2028'],hour:'09',method:'createEntryExitReviewWithHouseholdMembers'},
 ]){
  test(`round-trips the displayed review instant before capture for ${clientIds.length} participant(s)`,{skip:!process.env.WELLSKY_TEST_CHROME},async t=>{
   const page=await reviewDatePage(t);
   const f=fixture({implicit:clientIds.length===1,reviewPage:page});
   const snapshot=await f.reader.readEnrollment(f.target);
   await f.reader.prepare({kind:'create-interim-update',...f.target,clientIds,reviewDate:instant},snapshot);
-  assert.deepEqual(f.calls[0].selected,clientIds);
+  assert.deepEqual(f.calls,[{method,selected:clientIds}]);
   assert.equal(f.aborts,1);assert.equal(f.networkWrites,0);
   assert.deepEqual(await page.locator('input').evaluateAll(es=>es.map(e=>e.value)),date);
-  assert.deepEqual(await page.locator('select').evaluateAll(es=>es.map(e=>e.selectedOptions[0].label)),['09','07','5','PM']);
+  assert.deepEqual(await page.locator('select').evaluateAll(es=>es.map(e=>e.selectedOptions[0].label)),[hour,'07','5','PM']);
  });
 }
 test('changed review time after household selection blocks save before capture',{skip:!process.env.WELLSKY_TEST_CHROME},async t=>{

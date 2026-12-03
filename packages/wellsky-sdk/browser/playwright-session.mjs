@@ -269,7 +269,7 @@ export function createPlaywrightGwtSession({page,tenant,moduleBaseUrl}) {
       const matchesPart=(part,actual)=>part==='AM/PM'?actual===fields[part]:/^\d+$/.test(actual)&&Number(actual)===Number(fields[part]);
       for(const part of ['Hour','Minute','Second','AM/PM']){
         const field=reviewField(part);
-        const labels=await field.evaluate(el=>Array.from(el.options,option=>option.label));
+        const labels=await field.evaluate(el=>[...el.options].map(option=>option.label));
         const matching=labels.filter(label=>matchesPart(part,label));
         if(matching.length!==1)throw Error(`Review date option missing or ambiguous (${part})`);
         await field.selectOption({label:matching[0]});
