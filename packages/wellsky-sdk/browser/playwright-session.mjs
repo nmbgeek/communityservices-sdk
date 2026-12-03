@@ -260,9 +260,27 @@ export function createPlaywrightGwtSession({page,tenant,moduleBaseUrl}) {
       singleClientReview=intent.clientIds.length===1&&intent.clientIds[0]===intent.clientId;
       await page.getByLabel('Interim Review Type',{exact:true}).selectOption({label:'Update'});
       const fields=await page.evaluate(value=>{const d=new Date(value);if(d.getMilliseconds())throw Error('UI supports whole seconds only');const local=new Date(d.getFullYear(),d.getMonth(),d.getDate(),d.getHours(),d.getMinutes(),d.getSeconds());if(+local!==+d)throw Error('Ambiguous local review time');return {Month:String(d.getMonth()+1).padStart(2,'0'),Day:String(d.getDate()).padStart(2,'0'),Year:String(d.getFullYear()),Hour:String(d.getHours()%12||12),Minute:String(d.getMinutes()).padStart(2,'0'),Second:String(d.getSeconds()).padStart(2,'0'),'AM/PM':d.getHours()<12?'AM':'PM'};},intent.reviewDate);
-      for(const [part,value]of Object.entries(fields)){const c=page.getByLabel(`Review Date ${part}`,{exact:true});if(['Month','Day','Year'].includes(part))await c.fill(value);else await c.selectOption({label:value});}
-      if(JSON.stringify(fields)!==JSON.stringify(await dateFields('Review Date')))throw Error('Review date mismatch');
+      const reviewField=part=>page.getByLabel(`Review Date ${part}`,{exact:true});
+      // GWT commits each calendar field on blur. Day 1 is valid while changing months or years.
+      for(const [part,value] of [['Day','01'],['Year',fields.Year],['Month',fields.Month],['Day',fields.Day]]){
+        const field=reviewField(part);
+        await field.fill(value);await field.press('Tab');await ready();
+      }
+      const matchesPart=(part,actual)=>part==='AM/PM'?actual===fields[part]:/^\d+$/.test(actual)&&Number(actual)===Number(fields[part]);
+      for(const part of ['Hour','Minute','Second','AM/PM']){
+        const field=reviewField(part);
+        const labels=await field.evaluate(el=>Array.from(el.options,option=>option.label));
+        const matching=labels.filter(label=>matchesPart(part,label));
+        if(matching.length!==1)throw Error(`Review date option missing or ambiguous (${part})`);
+        await field.selectOption({label:matching[0]});
+      }
       await chooseMembers(intent.clientIds,singleClientReview?intent.clientId:undefined,'ModifyReviewPopup.saveAndContinue-button');
+      await ready();
+      for(const part of Object.keys(fields)){
+        const field=reviewField(part);
+        const actual=['Month','Day','Year'].includes(part)?await field.inputValue():await field.evaluate(el=>el.selectedOptions[0]?.label);
+        if(!matchesPart(part,actual))throw Error(`Review date mismatch (${part})`);
+      }
       save=control(page,'ModifyReviewPopup.saveAndContinue-button');
     }
     const expected=intent.kind==='add-household-members'?['updateEntryExitWithHouseholdMembers']:singleClientReview?['createEntryExitReview','createEntryExitReviewWithHouseholdMembers']:['createEntryExitReviewWithHouseholdMembers'];

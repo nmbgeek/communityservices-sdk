@@ -145,8 +145,8 @@ async function enrollments(api,clientId,{enrollmentSession,writeAttempted=false}
 
 /** Explicit orchestration for an existing client. All writers must share the durable store.
  * No automatic retries of uncertain REST writes. This is not a cross-system transaction. */
-export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollmentSession,exitUi,memberEntryDatePort,birthDates,assessmentLocations={},metadataCache,yesNoWrites:requestedYesNoWrites,standardAssessmentWrites,standardSubassessmentFields,writeLabel,activeMembershipsOnly=false,requireNativeHouseholdForAddition=false,allowConcurrentMemberEnrollments=false}){
- let tenantScope;try{tenantScope=apiScope(api, discovery, helpers, enrollmentSession, exitUi, writeLabel);}catch(cause){throw new EnrollmentWorkflowError(cause instanceof Error?cause.message:'invalid workflow configuration',{code:'WORKFLOW_CONFIGURATION_INVALID',committed:false,cause});}
+export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollmentSession,exitUi,memberEntryDatePort,birthDates,assessmentLocations={},metadataCache,yesNoWrites:requestedYesNoWrites,standardAssessmentWrites,standardSubassessmentFields,writeLabel,verifyReplacementVisibility,activeMembershipsOnly=false,requireNativeHouseholdForAddition=false,allowConcurrentMemberEnrollments=false}){
+ let tenantScope;try{tenantScope=apiScope(api, discovery, helpers, enrollmentSession, exitUi, writeLabel, verifyReplacementVisibility);}catch(cause){throw new EnrollmentWorkflowError(cause instanceof Error?cause.message:'invalid workflow configuration',{code:'WORKFLOW_CONFIGURATION_INVALID',committed:false,cause});}
  const execute=async(operation,action)=>{
   const state={attempted:false};
   try{return await action(state);}catch(cause){
@@ -220,7 +220,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
  };
  const scope=clientId=>JSON.stringify([tenantScope,'enrollment-workflow',clientId]);
  const reservationScope=clientId=>JSON.stringify([tenantScope,'household-workflow-reservation',clientId]);
- const {correctEntry,resolveEntryCorrection}=createEntryCorrector({api,store,enrollmentSession,writeLabel,discover,refreshAfter,changed,scope,reservationScope,makeError:(reason,options)=>new EnrollmentWorkflowError(reason,options)});
+ const {correctEntry,resolveEntryCorrection}=createEntryCorrector({api,store,enrollmentSession,writeLabel,verifyReplacementVisibility,listEnrollments:(clientId,writeAttempted)=>enrollments(api,clientId,{enrollmentSession,writeAttempted}),discover,refreshAfter,changed,scope,reservationScope,makeError:(reason,options)=>new EnrollmentWorkflowError(reason,options)});
  const registerEntryRows=createEntryRowRegistrar({api,store,enrollmentSession,discover,scope,reservationScope,makeError:(reason,options)=>new EnrollmentWorkflowError(reason,options)});
  const discoverHouseholdEnrollment=createHouseholdEnrollmentDiscovery({api,enrollmentSession,makeError:(reason,options)=>new EnrollmentWorkflowError(reason,options)});
  const run=async(kind,raw,internal={})=>{
@@ -776,7 +776,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     return api.assessmentsMobile.addAnswer({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:at},body:[...grouped.values()]});
    },recovery);
    };
-   if(plan.rows.length)record.rows={...await writeRows(mobileRows,false),...await writeRows(plan.rows.filter(r=>r.body),true)};
+   if(plan.rows.length)record.rows={...record.rows,...await writeRows(mobileRows,false),...await writeRows(plan.rows.filter(r=>r.body),true)};
    // DOB owns its own durable attempt journal. Run last so later assessment writes
    // do not invalidate its preservation check during recovery of an unfinished step.
    if(hasBirthDate){
@@ -1350,19 +1350,22 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
       ...(record.context.groupId!==undefined?{groupId:record.context.groupId,householdSource:record.context.householdSource}:{}),
       headClientId:input.headClientId,members:record.clientIds.map(clientId=>({clientId,key:memberKey(input.key,clientId),...structuredClone(record.members[clientId]??{})}))};
     });
-    // Older adoptions stored pins only in the individual journals. Release the household
-    // lock before taking member locks, since writers acquire client locks first.
-    if(adoptionIntent&&status.members.length){
-     for(const {clientId,key} of status.members){
-      const pinned=await store.withLock(scope(clientId),async()=>{
-       const records=await store.read(scope(clientId));if(!Array.isArray(records))fail('invalid workflow journal');
-       const matches=records.filter(r=>r.key===key);if(matches.length>1)fail('duplicate journal keys');
-       const member=matches[0];
-       return member?.version===1&&member.kind==='entry'&&member.adopted&&member.intentHash===adoptionIntent&&member.formSnapshot?.schemaRevision;
+    // Read active row bindings after releasing the household lock. Writers take client locks first.
+    if(status&&['entry','addition'].includes(status.kind)){
+     let pinned=Boolean(adoptionIntent)&&status.members.length>0;
+     for(const member of status.members){
+      if(!adoptionIntent&&!member.recordsetIds)continue;
+      const individual=await store.withLock(scope(member.clientId),async()=>{
+       const records=await store.read(scope(member.clientId));if(!Array.isArray(records))fail('invalid workflow journal');
+       const matches=records.filter(r=>r.key===member.key);if(matches.length>1)fail('duplicate journal keys');
+       return matches[0];
       });
-      if(!pinned)return status;
+      if(individual?.version===1&&individual.kind==='entry'&&individual.stage==='verified'&&individual.enrollmentId===member.enrollmentId){
+       member.recordsetIds=structuredClone(individual.rows);
+      }
+      if(!individual?.adopted||individual.intentHash!==adoptionIntent||!individual.formSnapshot?.schemaRevision)pinned=false;
      }
-     status.durableDiscovery=true;
+     if(pinned)status.durableDiscovery=true;
     }
     return status;
    });
@@ -1377,6 +1380,10 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     if(r.version!==1||!object(r.steps))fail('invalid workflow journal');
     return {key:r.key,kind:r.kind,stage:r.stage,assessmentCode:r.assessmentCode,
      ...(r.kind==='entry'&&r.context?.entryDate?{entryDate:r.context.entryDate}:{}),
+     ...(r.kind==='correction'&&r.rowWriteMode==='standard'?{rowReplacements:r.rowPlans.filter(plan=>plan.replacementId).map(plan=>({
+      key:plan.key,parentField:plan.parentField,originalRecordsetId:plan.id,replacementRecordsetId:plan.replacementId,
+      deactivation:r.steps['deactivate:'+plan.id]?.state??'pending',
+     }))}:{}),
      ...(r.formSnapshot?.schemaRevision?{durableDiscovery:true}:{}),
      ...(r.enrollmentId?{enrollmentId:r.enrollmentId}:{}),...(r.reviewId?{reviewId:r.reviewId}:{}),...(r.projectExitDate?{projectExitDate:r.projectExitDate,exitSubgroupId:r.exitSubgroupId}:{}),...(r.resolution?{resolution:structuredClone(r.resolution)}:{}),recordsetIds:structuredClone(r.rows),steps:Object.entries(r.steps).map(([name,step])=>({name,state:step.state,...(step.failure?{failure:correctionFailureDetails(step.failure)}:{})}))};
    });

@@ -193,6 +193,8 @@ A preflight refusal after enrollment creation can identify `step: "scalars"` whi
 | `ENTRY_CORRECTION_REJECTED` | correction was resolved as not applied; use a new key for a corrected intent<br>entry correction rejected |
 | `ENTRY_CORRECTION_REQUIRES_AN_OPEN_ENROLLMENT_WITHOUT_REVIEWS` | entry correction requires an open enrollment without reviews |
 | `ENTRY_CORRECTION_UNCERTAIN` | entry correction uncertain<br>uncertain entry correction requires reconciliation |
+| `ENTRY_REPLACEMENT_CONFLICT` | Entry assessment scope does not identify a unique enrollment<br>Entry scalar answers changed during row replacement<br>entry replacement conflict<br>mandatory replacement row cell is blank<br>row correction read returned another client<br>selected Entry row differs across current, dated or enrollment reads<br>stored replacement lookup is not in the Entry definition<br>verified replacement row binding changed |
+| `ENTRY_REPLACEMENT_VISIBILITY_UNVERIFIED` | entry replacement visibility unverified |
 | `EXISTING_EXIT_CONFLICTS_WITH_REQUESTED_EXIT` | existing exit conflicts with requested exit |
 | `EXISTING_HOUSEHOLD_REVIEW_CONFLICT` | existing household review conflict |
 | `EXIT_ASSESSMENT_CONFIGURATION_CHANGED` | exit assessment configuration changed |
@@ -304,7 +306,7 @@ A preflight refusal after enrollment creation can identify `step: "scalars"` whi
 | `REVIEW_FOLLOWS_PROJECT_EXIT` | review follows project exit |
 | `REVIEW_PRECEDES_ENTRY` | review precedes entry |
 | `ROW_CLOSURE_MUST_FALL_BETWEEN_ENTRY_AND_ASSESSMENT` | row closure must fall between entry and assessment |
-| `ROW_REGISTRATION_BINDING_CONFLICT` | row key or recordset is already bound differently |
+| `ROW_REGISTRATION_BINDING_CONFLICT` | registered row key has no active binding<br>row key or recordset is already bound differently |
 | `ROW_REGISTRATION_CONTEXT_MISMATCH` | enrollment identity changed during row registration |
 | `ROW_REGISTRATION_ENTRY_REQUIRED` | verified enrollment workflow required |
 | `ROW_REGISTRATION_INPUT_INVALID` | unique row keys, parents and positive recordset IDs required<br>valid registration key, entry key, client and explicit rows required |
@@ -349,9 +351,9 @@ A preflight refusal after enrollment creation can identify `step: "scalars"` whi
 | `VERIFIED_HOUSEHOLD_ENTRY_WITH_IDENTICAL_MEMBERS_REQUIRED_UNKNOWN_SELECTED_MEMBER` | verified household entry with identical members required; unknown selected member |
 | `VERIFIED_ROW_CORRECTION_CHANGED` | verified row correction changed |
 | `VERIFIED_STEP_CHANGED` | verified step changed |
-| `WORKFLOW_CONFIGURATION_INVALID` | editing an existing entry row requires rowWriteMode: 'mobile-in-place' because mobile writes can limit visibility to the writing provider<br>ending an existing row in place requires rowWriteMode: 'mobile-in-place' because mobile writes can limit provider visibility<br>invalid assessment row write mode<br>invalid entry correction rowWriteMode<br>invalid household enrollment options<br>invalid standard subassessment fields<br>invalid standardAssessmentWrites option<br>invalid workflow configuration<br>invalid yesNoWrites option<br>standard assessment answers require standard yes/no writes<br>standard assessment writer required<br>standard yes/no writes require a writeLabel resolver<br>workflow configuration invalid |
+| `WORKFLOW_CONFIGURATION_INVALID` | a provider visibility reader is required for standard row replacement<br>ending an existing row in place requires rowWriteMode: 'mobile-in-place' because mobile writes can limit provider visibility<br>enrollment assessment and mobile deactivation operations required<br>invalid assessment row write mode<br>invalid entry correction rowWriteMode<br>invalid household enrollment options<br>invalid standard subassessment fields<br>invalid standardAssessmentWrites option<br>invalid workflow configuration<br>invalid yesNoWrites option<br>standard assessment answers require standard yes/no writes<br>standard assessment writer required<br>standard yes/no writes require a writeLabel resolver<br>workflow configuration invalid |
 | `WORKFLOW_FAILED` | Unclassified workflow failure; inspect cause and commit markers. |
-| `WORKFLOW_JOURNAL_INVALID` | invalid workflow journal |
+| `WORKFLOW_JOURNAL_INVALID` | invalid workflow journal<br>replacement row ID was not verified<br>workflow journal invalid |
 | `WORKFLOW_PENDING` | unfinished household workflow must be reconciled first<br>unfinished workflow must be reconciled first |
 | `WORKFLOW_SCHEMA_CHANGED` | program assessment configuration changed |
 | `WORKFLOW_UPSTREAM_FAILURE` | upstream workflow operation failed<br>workflow upstream failure |

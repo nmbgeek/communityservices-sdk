@@ -173,13 +173,16 @@ If an adopted Entry predates new optional subassessment groups, supply their fie
 `correctEntry` patches an entry at its original effective timestamp. Supply the verified `createEnrollment` key as `enrollmentKey` and a new stable `key` for each correction. Configure `enrollmentSession`; built-in sessions discover exact lookup labels automatically. An explicit `writeLabel` callback overrides that discovery. A correction requires an open enrollment with no interim reviews or exit workflows.
 
 ```ts
+const workflow = createEnrollmentWorkflow({
+  ...dependencies,
+  verifyReplacementVisibility: readReplacementAsIntendedProvider,
+});
 const corrected = await workflow.correctEntry({
   key: sourceCorrectionId,
   enrollmentKey: sourceEnrollmentId,
   clientId,
   answers: changedScalarAnswers,
   clear: scalarFieldsNoLongerAsked,
-  rowWriteMode: 'mobile-in-place',
   subassessments: [{
     key: originalEntryRowKey,
     parentField,
@@ -189,11 +192,17 @@ const corrected = await workflow.correctEntry({
 });
 ```
 
-`answers` uses the ordinary answer and option selectors. `clear` explicitly removes a recorded value; an omitted field stays unchanged. Yes/no fields cannot appear in `clear`: the SDK throws `UNSUPPORTED_YES_NO_CLEAR`, with the affected `fields`, before any correction write or new journal record. Use `{value: false}` to answer `No`; it does not mean blank. No alternative yes/no blanking route has been verified. Do not use `notApplicable` to clear an old answer. Every row key must identify an existing row returned by the original entry operation or explicitly bound with `registerEntryRows`. The correction never creates a second row, deletes a row, or changes the enrollment date.
+`answers` uses the ordinary answer and option selectors. `clear` explicitly removes a recorded value; an omitted field stays unchanged. Yes/no fields cannot appear in `clear`: the SDK throws `UNSUPPORTED_YES_NO_CLEAR`, with the affected `fields`, before any correction write or new journal record. Use `{value: false}` to answer `No`; it does not mean blank. No alternative yes/no blanking route has been verified. Do not use `notApplicable` to clear an old answer. Every row key must identify an existing row returned by the original entry operation or explicitly bound with `registerEntryRows`. The row key identifies the same logical row across later corrections.
 
 Scalars use the standard assessment endpoint, which supports same-date updates. The batch includes every mandatory scalar, preserving its current value unless the patch explicitly answers or clears it. Missing mandatory values require an explicit answer, or an explicit clear for a supported non-yes/no type; lookup values require verified write labels. Readback checks one second after the original instant so stored yes/no values are visible.
 
-To edit an existing row in place, pass `rowWriteMode: 'mobile-in-place'` on that correction. The standard assessment endpoint appends rows. The mobile endpoint can update the original recordset ID, but its writes can restrict visibility to the writing provider. Without this explicit choice, a new correction containing row edits fails before any scalar or row write or journal creation. Existing correction journals resume their recorded steps with the original key and answers. Scalar-only corrections need no option. Mobile row edits send only the changed cells. Lookup, text, numeric and date cells are supported; provider and yes/no row cells are refused before any write. Untouched cells, all other rows and row IDs must remain unchanged. DOB and household-head changes require their dedicated workflows and cannot be supplied as corrections here. An unmodified mandatory DOB is also refused because the standard batch cannot safely resend it through the DOB helper.
+By default, a changed row is appended through `enrollments.updateEntryAssessment` on the existing enrollment. The SDK copies untouched answers, sends lookup labels, and compares the resulting recordset in the current, Entry-dated, and enrollment-scoped reads. The `verifyReplacementVisibility` callback receives the client, enrollment, writing provider, assessment, parent field, and original and replacement IDs. Use the intended provider’s access to read the replacement and return `true` when its answers are visible. The SDK then deactivates the original through mobile and verifies that its neighbors and the replacement are intact. Read the active ID from `corrected.recordsetIds[originalEntryRowKey]`. Replaying the registration, original enrollment, or correction follows the active binding.
+
+A new standard row correction requires the visibility callback. If visibility cannot be confirmed after the append, the original stays active. Retry with the same key to verify the existing replacement. An uncertain append or deactivation stays pending until readback establishes its outcome. Use `(await workflow.getStatus({clientId, key: correctionKey}))?.rowReplacements` to inspect the verified replacement ID and the journaled deactivation state (`pending`, `attempted` or `verified`).
+
+For integrations that require the existing recordset ID, `rowWriteMode: 'mobile-in-place'` explicitly selects the legacy route and its writing-provider visibility. An existing mobile correction journal keeps that route on replay. If an older mobile write returned HTTP 200 and reads still show the original value, use the [rejected correction procedure](#resolve-a-rejected-correction) when independent evidence establishes non-application. Once resolved, start a standard replacement with a new correction key.
+
+Row patches accept lookup, text, numeric and date fields. DOB and household-head changes use their dedicated workflows. A mandatory DOB requires its dedicated date encoding and prevents this correction batch.
 
 All changes are validated before the first write. Scalar and row batches have separate journal stages, so a partial correction is not rolled back. Retry the same intent and key to reconcile; an uncertain batch is never resent automatically. `getStatus({clientId, key})` reports correction progress. Verified corrections update the original entry's verification expectations, so retrying `createEnrollment` under its old key does not restore the old path. A later correction uses a new correction key. See the [typed example](../examples/entry-correction-workflow.mts).
 
@@ -348,7 +357,7 @@ await workflow.registerEntryRows({
 // correctEntry can now reference key: 'entry-ce' with the same parentField.
 ```
 
-Select explicit recordset IDs from authorized assessment reads. Registration verifies the enrollment, question definition, and each row's presence in both entry-time and current reads. It stores immutable key/parent/recordset bindings in the local journal and makes no WellSky record writes. Same-key repeats return `already-present`; duplicate aliases, absent rows, rebinding, and pending operations are refused. Native entry row keys already work without registration. For household adoption, use each returned member's entry `key` and register that member's rows separately. Registration does not establish who originally created a row or make later edits eligible: `correctEntry` still enforces open-entry and no-review rules. See [the typed example](../examples/enrollment-discovery-and-correction.mts).
+Select explicit recordset IDs from authorized assessment reads. Registration verifies the enrollment, question definition, and each row's presence in both entry-time and current reads. It records the selected row and parent in the local journal. A verified standard correction updates the active recordset ID for that key. Replay the registration with its original inputs to get the active IDs. Same-key repeats return `already-present`; duplicate aliases, absent rows, rebinding, and pending operations are refused. Native entry row keys already work without registration. For household adoption, use each returned member's entry `key` and register that member's rows separately. Registration does not establish who originally created a row or make later edits eligible: `correctEntry` still enforces open-entry and no-review rules. See [the typed example](../examples/enrollment-discovery-and-correction.mts).
 
 ### Classify workflow failures
 
