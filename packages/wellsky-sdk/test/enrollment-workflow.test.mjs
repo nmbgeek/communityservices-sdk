@@ -5,6 +5,8 @@ import {mkdtemp, readdir, readFile, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createEnrollmentWorkflow,createFileGwtMutationStore} from '@choiceapps/communityservices-sdk/browser';
+import {AuthError} from '@choiceapps/communityservices-sdk';
+import {createRequire} from 'node:module';
 import {createDateOfBirth} from '@choiceapps/communityservices-sdk/browser';
 
 const entryDate='2026-10-19T16:00:00Z',reviewDate='2026-10-22T16:00:00Z';
@@ -46,7 +48,7 @@ function fixture(faults={}) {
     providers:{async list(){return {count:1,values:[{providerId:2,providerName:'Synthetic program',active:true,operational:true,hudCompliant:true,parentProviderID:null,providerGrantType:null,dateAdded:'2026-01-01',dateUpdated:'2026-01-01'}]};}},
     enrollments:{
       async listForClient(){return {count:entries.length,values:structuredClone(entries)};},
-      async createEntryAssessment({body}){counts.enrollment++;if(faults.noEnrollmentCommit)throw Error('Connection failed before acknowledgement');entries.push({enrollmentId:50,clientId:body.clientId,enrollmentProvider:body.providerId,type:body.type,projectStartDate:body.projectStartDate,isActive:true});if(faults.lostEnrollmentResponse)throw Error('Response lost after commit');return entries[0];},
+      async createEntryAssessment({body}){counts.enrollment++;if(faults.noEnrollmentCommit)throw Error('Connection failed before acknowledgement');entries.push({enrollmentId:50,clientId:body.clientId,enrollmentProvider:body.providerId,type:body.type,projectStartDate:body.projectStartDate,projectExitDate:null,isActive:true});if(faults.lostEnrollmentResponse)throw Error('Response lost after commit');return entries[0];},
     },
     assessments:{
       async getDefinition({assessmentCode,effectiveDate}){return {tenant:api.tenant,assessmentCode,effectiveDate,retrievedAt:new Date().toISOString(),picklistEffectiveDate:'current',questions:structuredClone(metadata),unresolvedPicklists:[]};},
@@ -1323,3 +1325,159 @@ test('standard scalar preflight refuses a rebound question ID before creating an
  await assert.rejects(run.createEnrollment(entryInput()),/conflict with stored answers/);
  assert.equal(f.counts.enrollment,0);
 });
+
+const standardAnswerPost='POST /assessments/create/{clientId}/{assessmentCode}';
+const mobileRowPost='POST /assessmentsmobile/AddAssessmentAnswer/{clientId}/{assessmentCode}';
+
+function identifiedAnswers(f) {
+ const read=f.api.assessments.get;
+ f.api.assessments.get=async args=>(await read(args)).map(row=>({...row,client_id:1,
+  question_id:f.metadata.find(q=>q.fieldName===row.virt_field_name).questionId}));
+}
+
+for(const scenario of ['401','CommonJS 401','legacy 401','legacy unknown','403','wrong operation','second rejection',
+ 'scoped partial','transient label','transient code','missing field','closed','missing exit date','transient partial','incomplete counted response','continued OData page','incomplete OData count']){
+ test('standard Entry answer reconciliation with '+scenario,async()=>{
+  const f=fixture(),input=entryInput(),now=new Date(entryDate).toISOString();
+  input.assessment.notApplicable.ROWS='No rows'; delete input.assessment.subassessments;
+  input.assessment.answers.OPTIONAL={value:'verified'}; delete input.assessment.notApplicable.OPTIONAL;
+  identifiedAnswers(f);
+  const write=f.api.assessments.create,read=f.api.assessments.get;
+  let attempts=0,scopedReads=0;
+  f.api.assessments.create=async args=>{
+   if(++attempts===1||scenario==='second rejection'){
+    const Rejection=scenario==='CommonJS 401'?createRequire(import.meta.url)('@choiceapps/communityservices-sdk').AuthError:AuthError;
+    throw new Rejection(scenario==='wrong operation'?'GET /clients/{clientId}':standardAnswerPost,scenario==='403'?403:401);
+   }
+   return write(args);
+  };
+  f.api.enrollments.getAssessment=async args=>{
+   scopedReads++;
+   assert.deepEqual(args,{path:{clientId:1,assessmentCode:'ENTRY'},query:{dataCollectionPoint:'entry',providerName:'Synthetic program',enrollmentType:'HUD',startDate:now}});
+   const rows=await read({query:{dateEffective:now}});
+   if(scenario==='scoped partial')rows[0].answer_value='unexplained value';
+   if(scopedReads===1&&scenario==='transient label')rows[0].answer_value_text='observed label';
+   if(scopedReads===1&&scenario==='transient code')rows[0].answer_value_code='OBSERVED';
+   if(scenario==='missing field')rows.shift();
+   if(scenario==='continued OData page')return {value:rows,'@odata.nextLink':'more'};
+   if(scenario==='incomplete OData count')return {value:rows,'@odata.count':rows.length+1};
+   if(scenario==='incomplete counted response')return {count:rows.length+1,values:rows};
+   return rows;
+  };
+  const workflow=()=>f.workflow({standardAssessmentWrites:true});
+  await assert.rejects(workflow().createEnrollment(input),e=>e.step==='standardAnswers');
+  assert.equal(attempts,1);
+  const entry=[...f.journal.values()].flat().find(r=>r.key===input.key);
+  if(scenario.startsWith('legacy'))entry.steps.standardAnswers={state:'attempted'};
+  if(scenario==='closed')f.entries[0].projectExitDate=reviewDate;
+  if(scenario==='missing exit date')delete f.entries[0].projectExitDate;
+  const resume=()=>workflow().createEnrollment(input,{priorStandardAnswersUnauthorized:scenario==='legacy 401'});
+  if(scenario==='transient partial'){
+   f.history.push({field:'OPTIONAL',value:'one field landed',date:entryDate});
+   await assert.rejects(resume());
+   f.history.length=0;
+  }
+  if(['401','legacy 401','CommonJS 401'].includes(scenario)){
+   assert.equal((await resume()).enrollmentId,50);
+   assert.equal((await resume()).outcome,'already-present');
+   assert.equal(scopedReads,1);assert.equal(attempts,2);
+  }else{
+   await assert.rejects(resume(),e=>e.step==='standardAnswers');
+   await assert.rejects(resume(),e=>e.step==='standardAnswers');
+   assert.equal(attempts,scenario==='second rejection'?2:1);
+  }
+  assert.equal(f.counts.enrollment,1);assert.equal(f.counts.scalars,0);
+ });
+}
+
+for(const scenario of ['401','partial on first read','partial on historical read','ambiguous mobile parent','changed receipt','second 401','unknown','continued mobile page']){
+ test('legacy mobile row reconciliation with '+scenario,async()=>{
+  const f=fixture(),input=entryInput();identifiedAnswers(f);
+  const write=f.api.assessmentsMobile.addAnswer,read=f.api.assessments.get;
+  let attempts=0,mobileReads=0;
+  f.api.assessmentsMobile.addAnswer=async args=>{
+   if(args.body.some(q=>q.question_type==='sub_assessment')&&(++attempts===1||scenario==='second 401')){
+    throw scenario==='unknown'?new Error('HTTP 401'):new AuthError(mobileRowPost,401);
+   }
+   return write(args);
+  };
+  f.api.assessmentsMobile.getAnswers=async({path})=>{
+   assert.deepEqual(path,{clientId:1,assessmentCode:'ENTRY'});
+   const rows=await read({query:{dateEffective:entryDate}});mobileReads++;
+   if(scenario==='continued mobile page')return {value:rows,nextLink:'more'};
+   return scenario==='ambiguous mobile parent'?[...rows,rows.at(-1)]:rows;
+  };
+  await assert.rejects(f.workflow().createEnrollment(input),e=>e.step==='rows');
+  const entry=[...f.journal.values()].flat().find(r=>r.key===input.key);
+  delete entry.answerWriteRoute;
+  if(scenario==='changed receipt')entry.steps.rows.rejected401.enrollmentId++;
+  const resume=()=>f.workflow({standardAssessmentWrites:true}).createEnrollment(input);
+  if(scenario.startsWith('partial')){
+   const target=new Date(Date.parse(entryDate)+(scenario==='partial on historical read'?1000:0)).toISOString();
+   f.api.assessments.get=async args=>{
+    const rows=await read(args);
+    if(args.query.dateEffective===target)rows.find(q=>q.virt_field_name==='ROWS').sub_assessment_answer_list.push({recordset_id:999,sub_assessment_list:[]});
+    return rows;
+   };
+   await assert.rejects(resume(),e=>e.step==='rows');f.api.assessments.get=read;
+  }
+  if(scenario==='401'){
+   assert.equal((await resume()).enrollmentId,50);assert.equal(mobileReads,1);
+   assert.equal((await resume()).outcome,'already-present');assert.equal(attempts,2);
+  }else{
+   await assert.rejects(resume(),e=>e.step==='rows');
+   await assert.rejects(resume(),e=>e.step==='rows');
+   assert.equal(attempts,scenario==='second 401'?2:1);
+  }
+  assert.equal(f.counts.enrollment,1);assert.equal(f.counts.standard??0,0);
+ });
+}
+
+for(const scenario of ['unsubmitted','legacy key','added optional group','changed mandatory field','other schema change','no opt-in',
+ 'different review date','different enrollment key','GWT attempt','existing review','grouped','wrong enrollment','earlier write']){
+ test('replanning a pending standalone Interim Review with '+scenario,async()=>{
+  const f=exitFixture({changeSnapshot:s=>{s.grouped=scenario==='grouped';}});
+  const entryKey='fixture:enrollment', key=scenario==='legacy key'?'fixture:interim:'+reviewDate.slice(0,10):'stable-review-key';
+  await f.workflow().createEnrollment(entryInput());
+  f.journal.clear();
+  const connection={tenant:testTenant,moduleBaseUrl:'https://wscs.wellsky.com/'+testTenant+'/com.bowmansystems.sp5.core.ServicePoint/'};
+  Object.assign(f.enrollmentSession,{connection});
+  await f.workflow().adoptEnrollment({key:entryKey,clientId:1,enrollmentId:50});
+  const original=f.helpers.createInterimUpdate;
+  f.helpers.createInterimUpdate=async()=>{throw Error('unsubmitted');};
+  const input={key,enrollmentKey:entryKey,clientId:1,reviewDate,assessment:exitInput().assessment};
+  await assert.rejects(f.workflow().createInterim(input),/unsubmitted/);
+  f.helpers.createInterimUpdate=original;
+  const records=[...f.journal.values()].find(rows=>rows.some(row=>row.key===key));
+  const pending=records.find(row=>row.key===key);
+  const entry=records.find(row=>row.key===entryKey),oldHash=entry.schemaHash;
+  if(scenario==='legacy key')delete pending.reviewTarget;
+  if(scenario==='GWT attempt')f.journal.set(JSON.stringify([connection.moduleBaseUrl,testTenant,50]),[{stage:'attempted'}]);
+  if(scenario==='existing review')f.reviews.push({reviewDate,reviewId:101,type:'Update',clientIds:[1]});
+  if(scenario==='earlier write')pending.steps.standardAnswers={state:'attempted'};
+  if(scenario==='wrong enrollment')pending.enrollmentId=51;
+  if(scenario==='different review date')input.reviewDate='2026-10-23T16:00:00Z';
+  if(scenario==='different enrollment key'){
+   records.push({...entry,key:'other'});input.enrollmentKey='other';
+  }
+  if(['added optional group','changed mandatory field','other schema change'].includes(scenario)){
+   f.metadata.push(question(44,'NEW_GROUP','sub_assessment',{mandatory:scenario==='changed mandatory field',children:[question(45,'CHILD','textbox')]}));
+   input.assessment.notApplicable.NEW_GROUP='Not applicable';
+   if(scenario==='other schema change')f.metadata[0].description='unapproved change';
+  }
+  input.assessment.answers.TOTAL={value:7};
+  const resume=()=>f.workflow().createInterim(input,{recoverUnsubmitted:scenario!=='no opt-in',addedSubassessments:['NEW_GROUP']});
+  if(['unsubmitted','legacy key','added optional group'].includes(scenario)){
+   assert.equal((await resume()).reviewId,60);assert.equal(f.counts.review,1);
+   assert.equal((await resume()).outcome,'already-present');assert.equal(f.counts.review,1);
+  }else{
+   await assert.rejects(resume(),/conflicts with previous intent|configuration changed/);assert.equal(f.counts.review,0);
+  }
+  const after=[...f.journal.values()].flat().find(row=>row.key===entryKey);
+  if(scenario==='added optional group'){
+   assert.deepEqual(after.previousSchemaHashes,[oldHash]);
+   const next={...input,key:'next-review',reviewDate:'2026-10-24T16:00:00Z'};
+   assert.equal((await f.workflow().createInterim(next)).outcome,'verified');
+  }else assert.equal(after.schemaHash,oldHash);
+ });
+}

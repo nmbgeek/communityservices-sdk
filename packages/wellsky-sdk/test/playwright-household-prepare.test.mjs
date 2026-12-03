@@ -92,6 +92,15 @@ test('household-scoped attachment clears the preselected copy of the client in a
  await assert.rejects(missing.session.prepare(intent,await missing.session.readEnrollment(target),99),/missing from selected household/);
  assert.equal(missing.mutationRequests,0);
 });
+test('an explicit household requires household-scoped controls in the first additional members dialog',async()=>{
+ const f=fixture(),target={clientId:1,enrollmentId:50};
+ const snapshot=await f.session.readEnrollment(target);
+ await assert.rejects(f.session.prepare({kind:'add-household-members',...target,memberClientIds:[3]},snapshot,30),
+  /Requested household missing from additional members dialog/);
+ assert.equal(f.events.some(([action])=>action==='check'),false);
+ assert.equal(f.mutationRequests,0);
+ assert.equal(f.networkWrites,0);
+});
 test('prepare aborts an unexpected RPC and rejects capture without sending it',async()=>{
  const f=fixture({unexpectedRpc:true}),snapshot=await f.session.readEnrollment({clientId:1,enrollmentId:50});await assert.rejects(f.session.prepare({kind:'add-household-members',clientId:1,enrollmentId:50,memberClientIds:[3]},snapshot),/Expected mutation was not captured/);assert.equal(f.mutationRequests,1);assert.equal(f.aborts,1);assert.equal(f.networkWrites,0);assert.deepEqual(f.dialogs,[]);
 });

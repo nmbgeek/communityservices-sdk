@@ -32,11 +32,13 @@ function normalize(input) {
   const {expectedExitDate, expectedEnrollmentIds} = input;
   let expectedDate, expectedIds;
   if (expectedExitDate !== undefined) {
-    if (typeof expectedExitDate !== 'string' ||
-        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(expectedExitDate) ||
-        !Number.isFinite(Date.parse(expectedExitDate)) ||
-        new Date(expectedExitDate.slice(0, 19) + 'Z').toISOString().slice(0, 19) !== expectedExitDate.slice(0, 19)) fail('invalid-input');
-    expectedDate = new Date(expectedExitDate).toISOString();
+    const validDay = typeof expectedExitDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(expectedExitDate);
+    const civilInstant = validDay ? expectedExitDate + 'T00:00:00Z' : expectedExitDate;
+    if (typeof civilInstant !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(civilInstant) ||
+        !Number.isFinite(Date.parse(civilInstant)) ||
+        new Date(civilInstant.slice(0, 19) + 'Z').toISOString().slice(0, 19) !== civilInstant.slice(0, 19)) fail('invalid-input');
+    expectedDate = validDay ? expectedExitDate : new Date(civilInstant).toISOString();
   }
   if (expectedEnrollmentIds !== undefined) {
     if (!Array.isArray(expectedEnrollmentIds) || !expectedEnrollmentIds.includes(target.enrollmentId) ||
@@ -91,15 +93,29 @@ function linkedExits({exits, target}) {
   return linked;
 }
 
-function describeExit(state) {
+// Preserve the calendar shown by WellSky, including when its UTC conversion crosses midnight.
+function exitDay(date) {
+  const day = date.slice(0, 10).replaceAll('/', '-');
+  const midnight = Date.parse(day + 'T00:00:00Z');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(midnight) ||
+      new Date(midnight).toISOString().slice(0, 10) !== day) fail('incomplete-exit-read');
+  return day;
+}
+
+function describeExit(state, calendarDate = false) {
+  for (const exit of state.exits) {
+    if (exit !== state.target) linkedExits({...state, target: exit});
+    if (exit.projectExitDate === null && fields.some(field => exit[field] !== null)) fail('incomplete-open-exit-data');
+  }
   const linked = linkedExits(state);
   const exitDate = state.target.projectExitDate;
-  if (exitDate === null && fields.some(field => state.target[field] !== null)) fail('incomplete-open-exit-data');
   const linkedEnrollmentIds = exitDate === null ? [] : linked.map(exit => exit.enrollmentId);
   const separatelyExitedEnrollmentIds = state.exits
     .filter(exit => exit.projectExitDate !== null && !linkedEnrollmentIds.includes(exit.enrollmentId))
     .map(exit => exit.enrollmentId);
-  return {exitDate: exitDate === null ? null : new Date(exitDate).toISOString(), linkedEnrollmentIds, separatelyExitedEnrollmentIds};
+  const displayDate = exitDate === null ? null : calendarDate ? exitDay(exitDate) : new Date(exitDate).toISOString();
+  return {exitDate: displayDate,
+    linkedEnrollmentIds, separatelyExitedEnrollmentIds};
 }
 
 function reopened(exit) {
@@ -119,14 +135,17 @@ export function createExitDeletion({ui, store}) {
   // An exit may be selected through any linked member. Share the journal and lock across anchors.
   const scope = JSON.stringify([connection.scope, 'exit-deletion']);
   const read = async target => readState(await ui.readEnrollment(target), target, connection);
-  const previewExit = async raw => {
+  const previewExit = async (raw, {calendarDate = false} = {}) => {
+    if (typeof calendarDate !== 'boolean') fail('invalid-input');
     const target = normalizeTarget(raw);
-    return ui.withLock(async () => describeExit(await read(target)));
+    return ui.withLock(async () => describeExit(await read(target), calendarDate));
   };
   const deleteExit = async raw => {
     const input = normalize(raw);
     const keyHash = hash(input.key);
     const intent = [input.clientId, input.enrollmentId, input.providerId];
+    const legacyIntentHash = hash(intent);
+    const dayOnly = input.expectedExitDate?.length === 10;
     if (input.expectedExitDate !== undefined || input.expectedEnrollmentIds !== undefined) {
       intent.push(input.expectedExitDate, input.expectedEnrollmentIds);
     }
@@ -138,14 +157,24 @@ export function createExitDeletion({ui, store}) {
       if (!Array.isArray(entries) || entries.some(entry => !entry || entry.version !== 1 ||
           !['attempted', 'verified'].includes(entry.stage) ||
           !['keyHash', 'intentHash', 'expected'].every(key => /^[a-f0-9]{64}$/.test(entry[key])) ||
+          (entry.confirmedDayHash !== undefined && !/^[a-f0-9]{64}$/.test(entry.confirmedDayHash)) ||
           !Array.isArray(entry.enrollmentIds) || !entry.enrollmentIds.length || entry.enrollmentIds.some(id => !positive(id))) ||
           new Set(entries.map(entry => entry.keyHash)).size !== entries.length) fail('invalid-journal');
       let entry = entries.find(value => value.keyHash === keyHash);
-      if (entry && entry.intentHash !== intentHash) fail('intent-changed');
+      // Earlier journals stored the target alone. They can only reconcile the original receipt.
+      let confirmedDayHash;
+      if (entry && entry.intentHash !== intentHash) {
+        if (!dayOnly || entry.intentHash !== legacyIntentHash ||
+            (input.expectedEnrollmentIds !== undefined &&
+             JSON.stringify(input.expectedEnrollmentIds) !== JSON.stringify(entry.enrollmentIds))) fail('intent-changed');
+        confirmedDayHash = hash(input.expectedExitDate);
+        if (entry.confirmedDayHash !== undefined && entry.confirmedDayHash !== confirmedDayHash) fail('intent-changed');
+      }
       const verify = async (state, outcome) => {
         if (hash([state.context, state.exits]) !== entry.expected) fail('unresolved-delete');
-        if (entry.stage !== 'verified') {
+        if (entry.stage !== 'verified' || (confirmedDayHash && !entry.confirmedDayHash)) {
           entry.stage = 'verified';
+          if (confirmedDayHash) entry.confirmedDayHash = confirmedDayHash;
           await store.write(scope, entries);
         }
         return {key: input.key, clientId: input.clientId, enrollmentId: input.enrollmentId,
@@ -153,10 +182,13 @@ export function createExitDeletion({ui, store}) {
       };
       const state = await read(target);
       if (entry) return verify(state, entry.stage === 'verified' ? 'already-deleted' : 'reconciled');
-      const preview = describeExit(state);
-      if (input.expectedExitDate !== undefined && input.expectedExitDate !== preview.exitDate) fail('exit-date-changed');
-      if (input.expectedEnrollmentIds !== undefined &&
-          JSON.stringify(input.expectedEnrollmentIds) !== JSON.stringify(preview.linkedEnrollmentIds)) fail('exit-members-changed');
+      const preview = describeExit(state, dayOnly);
+      // A date-only confirmation can arrive after staff have already reopened the enrollment.
+      if (!dayOnly || preview.exitDate !== null) {
+        if (input.expectedExitDate !== undefined && input.expectedExitDate !== preview.exitDate) fail('exit-date-changed');
+        if (input.expectedEnrollmentIds !== undefined &&
+            JSON.stringify(input.expectedEnrollmentIds) !== JSON.stringify(preview.linkedEnrollmentIds)) fail('exit-members-changed');
+      }
       if (entries.some(value => value.stage === 'attempted' &&
           value.enrollmentIds.some(id => state.exits.some(exit => exit.enrollmentId === id)))) fail('unresolved-delete');
       if (preview.exitDate === null) {

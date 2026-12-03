@@ -1,9 +1,30 @@
 import {pageConnection} from './connection.mjs';
+import {normalizeProfileAlias} from './client-profile.mjs';
 import {withPageLock} from './page-lock.mjs';
 
 const nameLabels={firstName:'Client First Name',middleName:'Client Middle Name',lastName:'Client Last Name',suffix:'Client Suffix'};
 const rowLabels={search_alias:'Alias',socSecNo:'Social Security',nameDataQuality:'Name Data Quality',ssnDataQuality:'SSN Data Quality',veteranStatus:'U.S. Military Veteran?',sex:'Sex'};
 const id=n=>{if(!Number.isSafeInteger(n)||n<=0)throw Error('Positive client ID required');};
+
+// Runs inside the page. Only a classification leaves the DOM, never validation text.
+function profileSaveState(form) {
+ const visible=el=>!!el?.isConnected&&el.getClientRects().length>0&&getComputedStyle(el).visibility==='visible';
+ if(!visible(form))return 'closed';
+ // WellSky displays this specific instruction in a GWT alert separate from the form.
+ for(const label of document.querySelectorAll('table[role="alert"] div.gwt-Label')){
+  if(visible(label)&&!form.contains(label)&&/\benter valid characters for the name and alias\b/i.test(label.innerText.replace(/\s+/g,' ')))return 'name-alias-characters';
+ }
+ for(const el of document.querySelectorAll('[role="alert"],[role="alertdialog"],[role="dialog"],.gwt-DialogBox,.error,.errorMessage,.gwt-HTML-error')){
+  if(!visible(el)||el.contains(form))continue;
+  if(el.querySelector('input:not([type=button]):not([type=submit]):not([type=hidden]),select,textarea'))continue;
+  const text=el.innerText;
+  if(!/\b(?:invalid|validation)\b/i.test(text))continue;
+  if(!el.matches('[role="alert"],[role="alertdialog"],.error,.errorMessage,.gwt-HTML-error')&&
+     !/\b(?:validation (?:error|failed)|(?:is|are) invalid|invalid (?:entry|input|value|character|format|field))\b/i.test(text))continue;
+  return 'validation';
+ }
+ return false;
+}
 
 /** Fresh Client Record forms; Sex is saved by the UI's current GWT serializer. */
 export function createClientProfileUi({page}) {
@@ -42,19 +63,42 @@ export function createClientProfileUi({page}) {
   return {values,choices};
  };
  const inspect=clientId=>withPageLock(page,async()=>{await open(clientId);try{return await read();}finally{await cancel();}});
- const updateSex=({clientId,sex,expected,beforeSave,afterSaveClick})=>withPageLock(page,async()=>{
+ const updateSex=({clientId,sex,expected,beforeSave,afterSaveClick,normalizeAliasParentheses=false})=>withPageLock(page,async()=>{
   await open(clientId);let attempted=false,verified=false;
   try{
    const current=await read();
    if(!current.choices.sex.includes(sex))throw Error('Sex option unavailable');
    for(const [key,value] of Object.entries(expected))if(key!=='sex'&&current.values[key]!==value)throw Error('Client Record changed before Sex save');
-   if(current.values.sex===sex)return current;
+   if(normalizeAliasParentheses){
+    if(current.values.sex!==expected.sex||normalizeProfileAlias(expected.search_alias)===expected.search_alias)throw Error('Client Record changed before alias and Sex save');
+    await row('Alias').locator('input').fill(normalizeProfileAlias(expected.search_alias));
+   }else if(current.values.sex===sex)return current;
    await row('Sex').locator('select').selectOption({label:sex});
-   await beforeSave();attempted=true;
-   await dialog().getByRole('button',{name:'Save',exact:true}).click();
-   afterSaveClick?.();
-   await dialog().waitFor({state:'hidden'});await ready();
-   await open(clientId);const result=await read();if(result.values.sex!==sex)throw Error('Sex did not persist');verified=true;return result;
+   if(normalizeAliasParentheses){
+    const edited=await read(),wanted={...expected,search_alias:normalizeProfileAlias(expected.search_alias),sex};
+    if(!Object.keys(wanted).every(k=>edited.values[k]===wanted[k]))throw Error('Client Record changed before alias and Sex save');
+   }
+   const form=await dialog().elementHandle();
+   try{
+    const previous=await page.evaluate(profileSaveState,form);
+    await beforeSave();attempted=true;
+    await dialog().getByRole('button',{name:'Save',exact:true}).click();
+    afterSaveClick?.();
+    if(previous)await dialog().waitFor({state:'hidden'});
+    else{
+     const outcome=await page.waitForFunction(profileSaveState,form,{polling:150});
+     try{
+      const state=await outcome.jsonValue();
+      if(state==='validation'||state==='name-alias-characters'){
+       // Discard the blocked form before reusing this page. No other button is pressed.
+       await page.goto(base+'index.html',{waitUntil:'domcontentloaded'}).catch(()=>{});
+       throw Object.assign(Error('Client Record displayed a validation alert after Save'),{code:state==='name-alias-characters'?'PROFILE_UI_NAME_ALIAS_CHARACTERS':'PROFILE_UI_VALIDATION'});
+      }
+     }finally{await outcome.dispose();}
+    }
+   }finally{await form.dispose();}
+   await ready();
+   await open(clientId);const result=await read();if(result.values.sex!==sex||normalizeAliasParentheses&&result.values.search_alias!==normalizeProfileAlias(expected.search_alias))throw Error('Client Record save did not persist');verified=true;return result;
   }finally{if(!attempted||verified)await cancel();}
  });
  return {connection,inspect,updateSex};

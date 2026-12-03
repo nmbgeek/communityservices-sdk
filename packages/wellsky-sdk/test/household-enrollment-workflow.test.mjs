@@ -799,3 +799,66 @@ test('an earlier member Entry on the native rejoin day accepts the exact journal
   }
  }
 });
+
+test('an earlier CE member Entry can use a verified legacy roster when its saved membership intervals still match',async()=>{
+ const entryAt='2026-11-30T09:00:00Z',joined='2026-11-30T17:00:00.000Z';
+ for(const drift of [false,true]){
+  const f=fixture();await f.workflow().createHouseholdEnrollment(entryInput());
+  const current=f.household.clients.find(client=>client.clientId===3);
+  const prior={...current,dateLeft:'2026-11-25T17:00:00Z'};
+  f.household.clients.push(prior);
+  current.dateJoined=joined;
+  const target={householdId:30,householdType:null,members:f.household.clients.map(person=>({
+   clientId:person.clientId,isActive:person.isActive,head:person.headofhouseholdStatus,relationship:person.headofhouseholdRelationship??null,
+   dateJoined:new Date(person.dateJoined).toISOString(),dateEnded:person.dateLeft?new Date(person.dateLeft).toISOString():null,
+  }))};
+  f.journal.set(JSON.stringify([testTenant,'household-management']),[{version:1,stage:'verified',householdId:30,headClientId:1,finished:[3],target}]);
+  if(drift)prior.dateLeft='2026-11-23T17:00:00Z';
+  const plan=additionInput();plan.entryDate=entryAt;
+  plan.members[0].assessment.subassessments=[row('a',entryAt),row('b',entryAt)];
+  if(drift){
+   const before=structuredClone(f.counts);
+   await assert.rejects(f.workflow().addHouseholdMembers(plan),/member is not active in household at entry/);
+   assert.deepEqual(f.counts,before);
+  }else{
+   const result=await f.workflow().addHouseholdMembers(plan);
+   assert.equal(result.members[0].effectiveDate,new Date(entryAt).toISOString());
+  }
+ }
+});
+
+for(const scenario of ['active blank','scoped blank','blank head','missing question','wrong question','missing scoped client',
+ 'different scoped client','future scoped date','unresolved role text','unresolved role code','duplicate question ID','child Self','already exited']){
+ test('native group adoption with '+scenario+' relationship evidence',async()=>{
+  const f=nativeHouseholdFixture();await f.workflow().createHouseholdEnrollment(f.entry);f.journal.clear();
+  const read=f.api.assessments.get,scoped=scenario.includes('scoped');
+  const answers=async request=>{
+   const result=await read(request);
+   const role=result.find(row=>row.virt_field_name==='HUD_RELATIONTOHOH');
+   const head=request.path.clientId===1;
+   role.question_id=20;role.client_id=head?1:null;
+   if(!head||scenario==='blank head'){role.answer_value=null;role.date_effective=null;}
+   if(!head&&scenario==='unresolved role text')role.answer_value_text='Self';
+   if(!head&&scenario==='unresolved role code')role.answer_value_code='RELATIONHOH_SELF';
+   if(head&&scenario==='missing question')delete role.question_id;
+   if(head&&scenario==='wrong question')role.question_id=100;
+   if(!head&&scenario==='missing scoped client')delete role.client_id;
+   if(!head&&scenario==='different scoped client')role.client_id=1;
+   if(!head&&scenario==='future scoped date')role.date_effective=reviewDate;
+   if(!head&&scenario==='duplicate question ID')result.push({...role,virt_field_name:'DIFFERENT'});
+   if(!head&&scenario==='child Self'){role.answer_value='10';role.date_effective=entryDate;}
+   return result;
+  };
+  f.api.assessments.get=answers;
+  if(scoped)f.api.enrollments.getAssessment=({path,query})=>answers({path,query:{dateEffective:query.startDate}});
+  if(scenario==='already exited')f.setExit(2,{exitDate,destination:'Rental',reasonForLeaving:'Completed',clientIds:[2]});
+  const workflow=createEnrollmentWorkflow({...f,allowConcurrentMemberEnrollments:scoped});
+  const adopt=()=>workflow.adoptHouseholdEnrollment({key:'saved-native-group',headClientId:1,headEnrollmentId:50});
+  const before=structuredClone(f.counts);
+  if(scenario==='active blank'||scenario==='scoped blank'){
+   assert.equal((await adopt()).outcome,'verified');
+   assert.equal((await adopt()).outcome,'already-present');
+  }else await assert.rejects(adopt(),/original enrollment head relationship/);
+  assert.deepEqual(f.counts,before);
+ });
+}

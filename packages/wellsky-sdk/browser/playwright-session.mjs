@@ -198,7 +198,9 @@ export function createPlaywrightGwtSession({page,tenant,moduleBaseUrl}) {
       const householdBoxes=surface.locator('[id^="HouseholdsCheckboxTree.householdCheckbox.household-"]:visible input');
       // The first tree lists every historical household. Selecting the same client in two
       // groups is rejected by WellSky. Disabled copies of an included head can be checked.
-      if(await householdBoxes.count()){
+      const grouped=await householdBoxes.count();
+      if(!grouped&&dialogButton==='AddAdditionalHouseholdMembersPopup.saveBtn')throw Error('Requested household missing from additional members dialog');
+      if(grouped){
         // WellSky can preselect other people or another household's copy of the same client.
         // Clear editable extras before selecting the requested clients and checking the final tree.
         for(let i=0;i<await boxes.count();i++){

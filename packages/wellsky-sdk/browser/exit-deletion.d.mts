@@ -9,13 +9,13 @@ export interface ExitDeletionTarget {
 }
 export interface ExitDeletionInput extends ExitDeletionTarget {
   key: string;
-  /** Timezone-qualified exit instant the caller confirmed. */
+  /** Calendar date or timezone-qualified exit instant the caller confirmed. */
   expectedExitDate?: string;
   /** Complete set of linked enrollment IDs the caller confirmed, including the target. */
   expectedEnrollmentIds?: readonly number[];
 }
 export interface ExitDeletionPreview {
-  /** UTC timestamp, or null when the target is already open. */
+  /** UTC timestamp by default, or a calendar date when requested. Null when the target is already open. */
   exitDate: string | null;
   linkedEnrollmentIds: number[];
   separatelyExitedEnrollmentIds: number[];
@@ -41,6 +41,6 @@ export class ExitDeletionError extends Error {
 }
 export function createExitDeletionUi(options: {page: Page}): ExitDeletionUi;
 export function createExitDeletion(options: {ui: ExitDeletionUi; store: UiMutationStore}): {
-  previewExit(target: ExitDeletionTarget): Promise<ExitDeletionPreview>;
+  previewExit(target: ExitDeletionTarget, options?: {calendarDate?: boolean}): Promise<ExitDeletionPreview>;
   deleteExit(input: ExitDeletionInput): Promise<ExitDeletionResult>;
 };

@@ -37,6 +37,10 @@ export interface HouseholdUi {
 }
 export interface HouseholdMutation {key:string;householdId:number;headClientId:number;}
 export interface Households {
+ /** True when this tenant's household journal contains the stable operation key. */
+ hasOperation(key:string):Promise<boolean>;
+ /** Distinct clients who currently share an open household membership with this client. */
+ activePeers(clientId:number):Promise<number[]>;
  /** Append missing members and use the native Re-join Household action for returning members. */
  includeMembers(input:HouseholdMutation & {members:HouseholdMemberInput[]}):Promise<HouseholdResult<string|null> & {added:number}>;
  read(householdId:number):Promise<HouseholdSnapshot>;

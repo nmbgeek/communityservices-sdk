@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add client creation and profile options for matching, approved name and alias corrections, and recovery after a missing creation receipt.
+- Support a verified DOB backfill on a historical Entry, calendar-date exit confirmation, and narrowly scoped recovery of rejected assessment writes and unsubmitted Interim Reviews.
+- Add household journal and peer lookups, prefer an exact active roster during reuse, and expose redacted browser session diagnostics.
+
 ## 0.16.0 - 2026-12-03
 
 - Use standard assessment writes by default for enrollment responses and new subassessment rows. Current Living Situation writes include the supported blank child fields and required top-level answers. Existing journals resume on their original route (#26, #27).

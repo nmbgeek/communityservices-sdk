@@ -140,6 +140,50 @@ test('same-key exit recovery retains staff confirmation and never confirms twice
   assert.equal(f.count(), 1);
 });
 
+test('calendar-date confirmations keep the displayed day across UTC midnight', async () => {
+  const f = fixture();
+  const helper = f.helper();
+  for (const exit of f.exits) exit.projectExitDate = '2026-02-02T23:30:00-05:00';
+  assert.equal((await helper.previewExit(target)).exitDate, '2026-02-03T04:30:00.000Z');
+  const preview = await helper.previewExit(target, {calendarDate: true});
+  assert.deepEqual(preview, {exitDate: '2026-02-02', linkedEnrollmentIds: [50, 51], separatelyExitedEnrollmentIds: [52]});
+  const confirmed = {...input, expectedExitDate: preview.exitDate, expectedEnrollmentIds: preview.linkedEnrollmentIds};
+  await assert.rejects(helper.deleteExit({...confirmed, expectedExitDate: '2026-02-30'}), {reason: 'invalid-input'});
+  await assert.rejects(helper.deleteExit({...confirmed, expectedExitDate: '2026-02-03'}), {reason: 'exit-date-changed'});
+  assert.equal(f.count(), 0);
+  assert.equal((await helper.deleteExit(confirmed)).outcome, 'deleted');
+  assert.equal((await helper.deleteExit(confirmed)).outcome, 'already-deleted');
+  assert.equal((await helper.deleteExit({...confirmed, key: 'new-request'})).outcome, 'already-open');
+  assert.equal(f.count(), 1);
+});
+
+test('date-only recovery reads legacy target-only receipts and rejects changes to the linked cohort', async () => {
+  const f = fixture();
+  f.unavailable = true;
+  await assert.rejects(f.helper().deleteExit(input), /read unavailable/);
+  f.unavailable = false;
+  const confirmed = {...input, expectedExitDate: '2026-02-02', expectedEnrollmentIds: [51, 50]};
+  await assert.rejects(f.helper().deleteExit({...confirmed, expectedEnrollmentIds: [50]}), {reason: 'intent-changed'});
+  assert.equal((await f.helper().deleteExit(confirmed)).outcome, 'reconciled');
+  assert.equal((await f.helper().deleteExit(confirmed)).outcome, 'already-deleted');
+  await assert.rejects(f.helper().deleteExit({...confirmed, expectedExitDate: '2026-03-01'}), {reason: 'intent-changed'});
+  assert.equal((await f.helper().deleteExit(input)).outcome, 'already-deleted');
+  assert.equal(f.count(), 1);
+});
+
+test('a malformed separate exit prevents confirmation or claiming a fully reopened household', async () => {
+  const f = fixture();
+  const confirmed = {...input, expectedExitDate: '2026-02-02', expectedEnrollmentIds: [50, 51]};
+  f.exits[2].enrollmentIds.push(50);
+  await assert.rejects(f.helper().deleteExit(confirmed), {reason: 'incomplete-exit-subgroup'});
+  assert.equal(f.count(), 0);
+  f.exits[2].enrollmentIds.pop();
+  await f.helper().deleteExit(confirmed);
+  f.exits[2].projectExitDate = null;
+  await assert.rejects(f.helper().deleteExit({...confirmed, key: 'fresh'}), {reason: 'incomplete-open-exit-data'});
+  assert.equal(f.count(), 1);
+});
+
 test('UI scopes the trash to Edit Exit and journals before clicking Yes', {skip: !process.env.WELLSKY_TEST_CHROME}, async () => {
   const {chromium} = await import('playwright-core');
   const browser = await chromium.launch({executablePath: process.env.WELLSKY_TEST_CHROME, headless: true});

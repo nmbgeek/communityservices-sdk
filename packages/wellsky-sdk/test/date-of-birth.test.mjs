@@ -169,3 +169,133 @@ test('a matching earlier DOB in an exact-instant context has a separate stable r
  assert.equal(f.entries.size,0);
  assert.deepEqual(f.counts(),{writes:0,uiWrites:0});
 });
+
+function blankHistoricalEntry() {
+ const f=fixture();
+ const dateOfBirth='1980-07-04',effectiveDate='2026-02-02T12:00:00.000Z',later='2026-10-23T18:00:00.000Z';
+ const target={clientId:1,enrollmentId:entry.enrollmentId};
+ const entryTarget={providerId:3,type:'Standard'};
+ const request=input({dateOfBirth,effectiveDate,entry,entryTarget});
+ const blank={question_id:99,virt_field_name:'SVPPROFDOB',question_type:'date',client_id:null,answer_value:null,date_effective:null};
+ const answer={...blank,client_id:1,answer_value:dateOfBirth+' 00:00:00-07'};
+ const laterRow={...answer,date_effective:later.slice(0,19)};
+ const quality={question_id:100,virt_field_name:'SVPPROFDOBTYPE',answer_value:'Full DOB reported'};
+ const snapshot={source:'gwt-rpc',tenant:testTenant,...target,providerId:entryTarget.providerId,
+  enrollmentType:entryTarget.type,projectStartDate:effectiveDate,exits:[{...target,projectExitDate:null}]};
+ const state={writes:[],committed:false,laterVisible:true,afterWrite:()=>{}};
+ f.api.assessmentsMobile.getAnswers=async()=>[{...laterRow,answer_value:''}];
+ f.api.assessments={get:async({query})=>{
+  if(query.dateEffective===later&&state.laterVisible)return [laterRow,quality];
+  return [state.committed?{...answer,date_effective:effectiveDate.slice(0,19)}:blank,quality];
+ }};
+ f.api.enrollments={updateEntryAssessment:async payload=>{
+  state.writes.push(payload);
+  state.afterWrite();
+  throw Error('lost receipt');
+ }};
+ const entryBackfill={assessmentCode:'ENTRY',readEnrollment:async selected=>{
+  assert.deepEqual(selected,target);
+  return snapshot;
+ }};
+ const helper=()=>createDateOfBirth({...f,entryBackfill});
+ return {f,request,helper,entryBackfill,state,snapshot,quality,blank,laterRow,later};
+}
+
+test('historical Entry backfill writes only DOB on the selected open enrollment and reconciles a lost receipt',async()=>{
+ for(const laterVisible of [true,false]){
+  const {f,request,helper,state,later}=blankHistoricalEntry();
+  state.laterVisible=laterVisible;
+  const {clientId,dateOfBirth,effectiveDate,assessmentCode,entryTarget}=request;
+  const checked=await helper().validate({clientId,dateOfBirth,effectiveDate,assessmentCode,allowEntryCorrection:true});
+  assert.equal(checked.historicalEntryBlank,true);
+  assert.equal(checked.effectiveDate,later);
+  assert.equal(f.entries.size,0);
+  state.afterWrite=()=>{state.committed=true;};
+  if(laterVisible)request.laterEffectiveDate=later;
+  const result=await helper().update(request);
+  assert.deepEqual(result,{clientId,dateOfBirth,effectiveDate,historicalEffectiveDate:effectiveDate,
+   laterEffectiveDate:later,method:'historical-entry',outcome:'verified'});
+  assert.equal((await helper().update(request)).outcome,'already-present');
+  await helper().verify({clientId,dateOfBirth,effectiveDate,assessmentCode,laterEffectiveDate:later,historicalEffectiveDate:effectiveDate});
+  assert.deepEqual(state.writes,[{query:{enrollment_id:entry.enrollmentId},body:{
+   ...entryTarget,projectStartDate:effectiveDate,assessmentCode,assessmentQuestions:[
+    {question_id:99,question_type:'date',virt_field_name:'SVPPROFDOB',answer_value:dateOfBirth+'T07:00:00Z'}]}}]);
+  assert.deepEqual(f.counts(),{writes:0,uiWrites:0});
+ }
+});
+
+test('historical backfill requires a matching tenant, client, provider, open enrollment, start instant, and blank question',async()=>{
+ for(const change of [
+  ({snapshot})=>{snapshot.tenant='wrong';},
+  ({snapshot})=>{snapshot.clientId=2;},
+  ({snapshot})=>{snapshot.providerId=99;},
+  ({snapshot})=>{snapshot.projectStartDate='2026-02-03T12:00:00Z';},
+  ({snapshot})=>{snapshot.exits[0].projectExitDate='2026-02-03T12:00:00Z';},
+  ({blank})=>{blank.question_id=999;},
+  ({blank})=>{blank.answer_value_code='withheld';},
+ ]){
+  const x=blankHistoricalEntry();
+  change(x);
+  await assert.rejects(x.helper().update(x.request));
+  assert.deepEqual(x.state.writes,[]);
+  assert.equal(x.f.entries.size,0);
+ }
+});
+
+test('unconfirmed historical DOB or changes to other answers cannot cause a repeat backfill',async()=>{
+ for(const mode of ['not-saved','quality-changed','later-changed']){
+  const {request,helper,state,quality,laterRow}=blankHistoricalEntry();
+  state.afterWrite=()=>{
+   state.committed=mode!=='not-saved';
+   if(mode==='quality-changed')quality.answer_value='Changed';
+   if(mode==='later-changed')laterRow.answer_value='1981-01-09 00:00:00-07';
+  };
+  await assert.rejects(helper().update(request));
+  await assert.rejects(helper().update(request));
+  assert.equal(state.writes.length,1);
+ }
+});
+
+function interruptedInitialDob() {
+ const f=fixture(),request=input({effectiveDate:'2020-10-23T19:00:00Z'});
+ const question={question_id:99,client_id:null,virt_field_name:'SVPPROFDOB',question_type:'date',
+  answer_value:null,answer_value_text:'',date_effective:null};
+ const state={dob:null,attempts:0,save:false,dated:question};
+ const current=()=>state.dob===null?question:{...question,client_id:1,answer_value:state.dob+' 00:00:00-07',
+  date_effective:request.effectiveDate.slice(0,19)};
+ f.api.clients.get=async()=>[{...f.client,svpprofdob:state.dob}];
+ f.ui.read=async()=>state.dob;
+ f.api.assessmentsMobile.getAnswers=async()=>[current()];
+ f.api.assessments={get:async({query})=>{
+  assert.equal(query.dateEffective,new Date(request.effectiveDate).toISOString());
+  return state.datedResponse??[state.dated];
+ }};
+ f.api.clients.update=async()=>{
+  state.attempts++;
+  if(state.save)state.dob=request.dateOfBirth;
+  else throw Error('interrupted');
+ };
+ return {f,state,question,update:()=>f.helper().update(request)};
+}
+test('an interrupted initial DOB write can retry once after matching blank current and dated reads',async()=>{
+ for(const save of [true,false]){
+  const {state,question,update}=interruptedInitialDob();
+  await assert.rejects(update(),/interrupted/);
+  state.dated={...question,answer_value_code:'withheld'};
+  await assert.rejects(update(),/refusing replay/);
+  state.datedResponse={value:[question],'@odata.nextLink':'next-page'};
+  await assert.rejects(update(),/refusing replay/);
+  state.datedResponse=undefined;
+  assert.equal(state.attempts,1);
+  state.dated=question;
+  state.save=save;
+  if(save){
+   assert.equal((await update()).outcome,'verified');
+   assert.equal((await update()).outcome,'already-present');
+  }else{
+   await assert.rejects(update(),/interrupted/);
+   await assert.rejects(update(),/refusing replay/);
+  }
+  assert.equal(state.attempts,2);
+ }
+});

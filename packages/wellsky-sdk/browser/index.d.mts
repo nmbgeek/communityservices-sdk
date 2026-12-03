@@ -1,9 +1,18 @@
 import type {UiConnection,UiConnectionOptions} from './connection.mjs';
 import type {Browser, BrowserContext, BrowserType, Page} from 'playwright-core';
 import type {PicklistCatalogSnapshot,GwtEnrollmentExit,GwtEnrollmentHelpers,GwtEnrollmentSession,GwtEnrollmentSnapshot,GwtMutationStore} from '../dist/esm/index.js';
+export interface SessionDiagnostic {
+  event: 'session-interrupted'|'reauth-started'|'reauth-succeeded'|'reauth-failed'|'wrong-application';
+  /** Canonical route assembled from configured origins and allowlisted components. */
+  url: string;
+  phase: 'lifecycle'|'preflight'|'after-failure'|'explicit';
+  trigger: SessionAuthenticationSignal|'explicit'|'none'|'sdk-interrupted'|'target-closed'|'page-crashed'|'browser-disconnected'|'page-closed'|'navigation-interrupted';
+  page: 'blank'|'okta-authorize'|'okta-sign-in'|'okta-other'|'wellsky-dashboard'|'wellsky-client'|'wellsky-provider'|'wellsky-application'|'wellsky-tenant-root'|'wellsky-tenant-other'|'wellsky-other'|'other-origin'|'unknown';
+}
 export interface LoginOptions extends UiConnectionOptions {
   chromium: BrowserType;
   envFile?: string;
+  onSessionDiagnostic?: (event:SessionDiagnostic)=>void;
   executablePath?: string;
   timeoutMs?: number;
   passwordRecovery?: false | PasswordRecoveryOptions;

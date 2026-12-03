@@ -22,6 +22,10 @@ export async function enrollAndReview(
     sourceId:string;
     entryDate:string;
     reviewDate:string;
+    /** Use only the application's original 401 receipt for this standalone Entry answer POST. */
+    priorStandardAnswersUnauthorized?:boolean;
+    /** Replan a pending standalone review after the SDK verifies that it was never submitted. */
+    reviewRecovery?:{recoverUnsubmitted:true;addedSubassessments?:readonly string[]};
     buildEntryPlan:(catalog:EnrollmentWorkflowDiscovery)=>EnrollmentAssessmentPlan;
     buildInterimPlan:(entry:EnrollmentWorkflowResult,catalog:EnrollmentWorkflowDiscovery)=>EnrollmentAssessmentPlan;
   },
@@ -47,7 +51,7 @@ export async function enrollAndReview(
   // Plans must explicitly cover applicable fields and all required verification types.
   const entry=await entryWorker.createEnrollment({
     ...context,key:enrollmentKey,assessment:{...input.buildEntryPlan(catalog), ...(catalog.schemaRevision ? {schemaRevision:catalog.schemaRevision} : {})},
-  });
+  },{priorStandardAnswersUnauthorized:input.priorStandardAnswersUnauthorized===true});
   // Use entry.recordsetIds and the discovered startDateField/endDateField names
   // when ending a changed verification row. Carry forward
   // unchanged groups instead of adding copies. End the old row on the prior day.
@@ -61,7 +65,7 @@ export async function enrollAndReview(
     key:reviewKey,enrollmentKey,
     clientId:input.clientId,reviewDate:input.reviewDate,
     assessment:{...input.buildInterimPlan(entry,reviewCatalog), ...(reviewCatalog.schemaRevision ? {schemaRevision:reviewCatalog.schemaRevision} : {})},
-  });
+  },input.reviewRecovery);
   return {entry,interim};
 }
 

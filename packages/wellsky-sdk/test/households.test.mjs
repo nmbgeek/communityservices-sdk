@@ -289,3 +289,36 @@ test('multiple new matching households leave an uncertain separate create unreso
  await assert.rejects(f.helper().create(request,separate),/not uniquely verified/);
  assert.equal(f.calls.length,2);
 });
+
+test('read current household peers across households and look up existing operation keys',async()=>{
+ const f=fixture(), helper=f.helper(), original=input();
+ assert.equal(await helper.hasOperation(original.key),false);
+ await helper.create(original);
+ assert.equal(await helper.hasOperation(original.key),true);
+ assert.equal((await helper.create(original,{reuseContainingHousehold:true})).outcome,'already-present');
+ assert.equal((await helper.create(original)).outcome,'already-present');
+ const household=structuredClone(f.rows[0]), peer=household.clients[1];
+ household.householdId=20;
+ household.clients.push({...peer,clientId:3},{...peer,clientId:4,isActive:false},{...peer,clientId:5,dateLeft:date},{...peer,clientId:6,dateJoined:'2999-01-01T00:00:00Z'});
+ f.rows.push(household);
+ assert.deepEqual(await helper.activePeers(1),[2,3]);
+ delete household.clients[1].isActive;
+ await assert.rejects(helper.activePeers(1),/Incomplete household membership status/);
+ f.api.households.listForClient=async()=>({count:2,values:[]});
+ await assert.rejects(helper.activePeers(1),/Incomplete household list/);
+ assert.equal(f.calls.length,1);
+});
+
+test('membership-only reuse prefers one exact current roster and rejects an exact tie',async()=>{
+ const f=fixture(), original=input(), helper=f.helper();
+ await helper.create(original);
+ const larger=structuredClone(f.rows[0]);
+ larger.householdId=22;
+ larger.clients.push({...larger.clients[1],clientId:3});
+ f.rows.unshift(larger);
+ const selection={...original,key:'select'};
+ assert.equal((await helper.create(selection,{reuseContainingHousehold:'membership-only'})).household.householdId,10);
+ f.rows.push({...structuredClone(f.rows[1]),householdId:23});
+ await assert.rejects(helper.create(selection,{reuseContainingHousehold:'membership-only'}),{code:'HOUSEHOLD_MEMBERSHIP_AMBIGUOUS'});
+ assert.equal(f.calls.length,1);
+});

@@ -29,11 +29,15 @@ REST changes require a timezone-qualified `dateEffective`; Sex uses the current 
 
 On sc211, pressing Save validates the existing Name and Alias together, even for a Sex-only edit. With the synthetic alias `Alex (AJ) Example` the dialog stayed open and displayed “enter valid characters for the name and alias” before sending a write request. Changing the alias to `Alex AJ Example` allowed the intercepted request to proceed. This observation covers literal parentheses on that tenant.
 
-Get Help removes only `(` and `)` from a carried alias during an authorized profile update. Other applications should confirm with staff before changing an existing alias. An observed validation alert together with no outgoing write identifies a client-side rejection. A timeout or a completed Save click alone leaves the outcome unknown. Use the diagnostics below and keep the original journal, key and write history. Read Sex in a newly opened Client Record and compare Alias in both REST and that fresh form before deciding how to recover.
+Use `profile.update(input, {normalizeAliasParentheses: true})` when the application authorizes removing literal parentheses from an existing alias during a required save. `normalizeProfileAlias(alias)` returns the exact spelling used, preserving other punctuation and whitespace. An explicit alias edit takes precedence. If the requested fields already match, the original alias stays intact. For a Sex-only change the browser saves the corrected alias and Sex together, then verifies both. A pending corrective save is reconciled from fresh REST and UI reads.
+
+To recover a failed name update containing curly apostrophes, pass the original key, client ID and effective instant with the straight-apostrophe spelling in `changes`. Set `correctNameApostrophes.originalChanges` in the second argument to the originally attempted name fields. Include the first HTTP status when available. If the corrected spelling is already present, the SDK verifies it read-only. A corrective PUT also requires `approvedBefore` with the staff-confirmed previous values of every changed name field. The SDK checks the original intent, protected fields and agreement across repeated REST and UI reads. It archives the earlier attempt under the same key. `validProfileNameCorrection(entry)` validates those correction links in a stored journal entry.
 
 ### Diagnose a stopped profile update
 
 Pass `onDiagnostic` to `createClientProfile` to receive structured verification events for `update`. Leave it unset to disable diagnostics. The callback runs after the journal lock is released. A thrown error or rejected listener promise leaves the update result and replay rules intact.
+
+After a Save click the browser adapter reports `PROFILE_UI_NAME_ALIAS_CHARACTERS` for the specific name and alias validation message, or `PROFILE_UI_VALIDATION` for a general validation alert. These error codes omit the form values and alert text. A completed click or timeout alone leaves the save outcome unknown. Reopen the Client Record and compare Sex and Alias with the original intent and the REST readback before recovery.
 
 ```ts
 const profile = createClientProfile({
@@ -75,15 +79,32 @@ await birthDate.update({
 });
 ```
 
-A new effective timestamp uses REST and does not need `entry`. Correcting the latest existing timestamp uses the UI because REST returned an entity-tracking error on that path. The supplied enrollment must have that exact entry timestamp and expose the named assessment. Its existing mandatory answers must be complete; the helper does not populate other answers. Earlier historical corrections, interim/exit contexts and clearing DOB are outside this helper. Incompatible browser timezones fail before REST writes rather than silently changing the displayed calendar date.
+A new effective timestamp uses REST. Correcting the latest existing timestamp uses the UI because REST returned an entity-tracking error on that path. Supply the enrollment with that exact entry timestamp and assessment name. Its mandatory answers must already be complete. The helper checks browser timezone compatibility before REST writes.
 
-Keep the same key, input and durable store for retries. Attempts are journaled before writes, uncertain results are reconciled without replay, and changed intent or later drift is rejected. Verification checks both current client API and fresh UI values because the mobile assessment projection can leave UI-created DOB values blank. Other Client Record fields, including SSN and DOB quality, and other exposed assessment answers are preserved. For UI corrections, the browser generates the current `addClientAnswersLinkedToEE` request; no captured payload is replayed.
+Keep the same key, input and durable store for retries. Verification checks the current client API and fresh UI because mobile reads can omit a UI-created DOB. The helper also checks protected Client Record fields, including SSN and DOB quality, and other exposed assessment answers. The browser generates a fresh `addClientAnswersLinkedToEE` request for UI corrections.
+
+An interrupted REST update that started with an empty DOB can repeat once. The original journal must record a blank DOB and unchanged protected fields. The helper checks that the requested instant has passed and that the current profile, fresh UI and dated assessment show the same DOB question is still blank. It records the retry before sending. Subsequent calls only reconcile the result.
 
 ### Backdated entry with a later DOB
 
-For an individual or household entry, the SDK compares the current profile, fresh UI and mobile DOB with the dated assessment question. A verified blank at entry and a matching later revision raise `DOB_HISTORICAL_BACKFILL_UNSUPPORTED` with `dobHistoryReason: 'blank-at-effective-date'` and `nextAction: 'staff-review'`. The same code and next action report `dobHistoryReason: 'exact-instant-required'` when a matching earlier answer exists and the operation requires an exact effective instant. The DOB helper and enrollment workflow errors both expose this reason. A conflicting value raises `DOB_HISTORY_CONFLICT`. Incomplete readback, such as an omitted answer or effective date, or an ambiguous question raises `DOB_HISTORY_EVIDENCE_UNAVAILABLE`. The SDK has no verified operation to fill a blank at entry while preserving the later revision.
+If a matching DOB was already in effect at entry, the helper verifies it using reads alone (`method: 'historical-read'`). The current profile and fresh UI must agree with the requested DOB. The result's `effectiveDate` is the requested entry instant. Its `historicalEffectiveDate` and `laterEffectiveDate` identify the two stored revisions.
 
-Retain the original key and journal. After an authorized correction, retry the original entry. A dated assessment answer in effect at entry can be verified through reads alone (`method: 'historical-read'`). It must match the current profile and fresh UI DOB. The later mobile row may have a blank value when it still supplies its effective timestamp and identifies the same question as the dated answer. The result's `effectiveDate` remains the requested verification instant. `historicalEffectiveDate` and `laterEffectiveDate` identify the stored revisions that the SDK rechecks on same-key calls. Household preflight checks every member before creating the first enrollment.
+To fill a confirmed blank at entry with the same DOB as the later revision, configure the entry assessment and enrollment reader.
+
+```ts
+const birthDates = createDateOfBirth({
+  api: client, store, ui: createDateOfBirthUi({page: session.page}),
+  entryBackfill: {assessmentCode, readEnrollment: target => enrollmentSession.readEnrollment(target)},
+});
+await birthDates.update({
+  key, clientId, assessmentCode, dateOfBirth, effectiveDate: entryDate,
+  entry: {enrollmentId, assessmentName}, entryTarget: {providerId, type},
+});
+```
+
+Pass this adapter as `birthDates` to let the enrollment workflow supply its discovered entry target. Its read-only preflight reports `historicalEntryBlank: true` for an eligible blank. At save time the adapter verifies the open enrollment's tenant, client, provider, type and exact start instant. It then submits only DOB through `enrollments.updateEntryAssessment` and rechecks the historical answer, later DOB, protected profile fields and other entry answers. A verified write returns `method: 'historical-entry'`. If the response is lost, retry the same key. The adapter reconciles its single attempt by reading both revisions again.
+
+Without a configured backfill for that assessment, an entry-time blank raises `DOB_HISTORICAL_BACKFILL_UNSUPPORTED` with `dobHistoryReason: 'blank-at-effective-date'`. An operation requiring an exact timestamp reports `'exact-instant-required'` if the matching answer belongs to an earlier instant. Conflicting values raise `DOB_HISTORY_CONFLICT`. Missing or ambiguous evidence raises `DOB_HISTORY_EVIDENCE_UNAVAILABLE`. Each error includes `nextAction: 'staff-review'`.
 
 ## Unknown or declined birth date
 

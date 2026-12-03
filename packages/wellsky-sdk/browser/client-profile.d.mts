@@ -11,14 +11,26 @@ export interface ClientProfileSnapshot {values:ClientRecordValues;choices:Record
 export interface ClientProfileUi {
  readonly connection?:import("./connection.mjs").UiConnection;
  inspect(clientId:number):Promise<ClientProfileSnapshot>;
- updateSex(input:{clientId:number;sex:ClientSex;expected:ClientRecordValues;beforeSave:()=>Promise<void>;afterSaveClick?:()=>void}):Promise<ClientProfileSnapshot>;
+ updateSex(input:{clientId:number;sex:ClientSex;expected:ClientRecordValues;normalizeAliasParentheses?:boolean;beforeSave:()=>Promise<void>;afterSaveClick?:()=>void}):Promise<ClientProfileSnapshot>;
 }
 export type ClientProfileChanges=Partial<Omit<ClientRecordValues,'sex'>>&{sex?:ClientSex};
 export interface ClientProfileUpdate {clientId:number;key:string;changes:ClientProfileChanges;/** Required for REST changes; Sex uses current UI audit context. */dateEffective?:string;}
+type ProfileNameChanges = Partial<Pick<ClientRecordValues,'firstName'|'middleName'|'lastName'|'suffix'>>;
+export interface ClientProfileUpdateOptions {
+ /** Allow a required save to remove parentheses from an inherited alias. */
+ normalizeAliasParentheses?:boolean;
+ /** Reconcile a previous same-key curly-apostrophe name update against its straight-apostrophe spelling. */
+ correctNameApostrophes?:{
+  originalChanges:ProfileNameChanges;
+  /** Required for a new PUT. Read-only reconciliation can recognize an already-saved spelling. */
+  approvedBefore?:ProfileNameChanges;
+  firstHttpStatus?:number;
+ };
+}
 export interface ClientProfile {
  read(clientId:number):Promise<ClientProfileSnapshot&{clientId:number}>;
  /** Same key/input/journal reconciles uncertain writes. Never automatically replays an update. */
- update(input:ClientProfileUpdate):Promise<{clientId:number;key:string;outcome:'verified'|'already-present';values:ClientRecordValues}>;
+ update(input:ClientProfileUpdate,options?:ClientProfileUpdateOptions):Promise<{clientId:number;key:string;outcome:'verified'|'already-present';values:ClientRecordValues}>;
 }
 export type ProfileDiagnosticField=keyof ClientRecordValues|'svpprofdob'|'svpprofdobtype'|'svpprofgender'|'hud_raceethnicity'|'hud_raceethnicitydetail'|'phone'|'email';
 export type ProfileWriteDispatch='read-only'|'dispatched'|'unknown';
@@ -49,3 +61,8 @@ export interface ProfileWriteDiagnostic extends Omit<ProfileFailureDiagnostic,'r
 }
 export function createClientProfile(options:{api:WellSkyClient;ui:ClientProfileUi;store:UiMutationStore;onDiagnostic?:(event:ProfileWriteDiagnostic)=>void}):ClientProfile;
 export function createClientProfileUi(options:{page:Page}):ClientProfileUi;
+
+/** Validate the archived original of a corrected same-key name intent. */
+export function validProfileNameCorrection(entry:unknown):boolean;
+
+export function normalizeProfileAlias(alias:string):string;

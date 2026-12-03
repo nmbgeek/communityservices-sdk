@@ -1,3 +1,4 @@
+import {blankTargets,emptyRowParents,hasPlannedRows,mobileRowPost,rejectedPost,standardAnswerPost,unsubmittedInterim} from './enrollment-workflow-recovery.mjs';
 import {verifyConcurrentEntryRoles} from './concurrent-entry-role.mjs';
 import {createFormMetadataCache, genericFormHash, isFormDrift} from './form-metadata.mjs';
 import {apiScope} from './connection.mjs';
@@ -8,7 +9,7 @@ import {validateBirthDate} from './date-of-birth.mjs';
 import {expectedExitDetails} from './exit-details.mjs';
 import {createEntryCorrector,correctionFailureDetails} from './entry-correction.mjs';
 import {createEntryRowRegistrar} from './entry-row-registration.mjs';
-import {coveredHousehold} from './households.mjs';
+import {coveredHousehold,householdSnapshot} from './households.mjs';
 import {isNativeRejoinDate} from './household-rejoin.mjs';
 import {createHouseholdEnrollmentDiscovery} from './household-enrollment-discovery.mjs';
 import {workflowErrorCode} from './workflow-error-codes.mjs';
@@ -243,7 +244,13 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    operation.attempted=inheritedAttempt||records.some(r=>r.key===input.key&&Object.keys(r.steps).length>0);
    if(records.some(r=>r.stage!=='verified'&&!(r.kind==='correction'&&r.stage==='rejected')&&r.key!==input.key))fail('another unfinished workflow must be reconciled first');
    const matches=records.filter(r=>r.key===input.key);if(matches.length>1)fail('duplicate journal keys');let record=matches[0];
-   const intentHash=hash({kind,input,...(internal.owner?{household:internal.owner}:{})});if(record&&record.intentHash!==intentHash)fail('key conflicts with previous intent');
+   const intentHash=hash({kind,input,...(internal.owner?{household:internal.owner}:{})});
+   const changedIntent=Boolean(record&&record.intentHash!==intentHash);
+   const entry=kind!=='entry'?records.find(r=>r.key===input.enrollmentKey&&r.kind==='entry'&&r.stage==='verified'):null;
+   if(changedIntent && !(internal.recoverUnsubmitted===true && kind==='interim' && !internal.owner &&
+      await unsubmittedInterim({record,entry,input,session:enrollmentSession,helpers,store,tenant:api.tenant}))){
+    fail('key conflicts with previous intent');
+   }
    // Old journals have mobile scalar and row steps, including journals with a separate standard yes/no step.
    const newStandardMode=standardAssessmentWrites??(requestedYesNoWrites!=='mobile');
    const patchedStandard=record?.standardAssessmentWrites===true||record?.standardEntryAnswers===true;
@@ -254,7 +261,6 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    const yesNoWrites=record?(record.yesNoWrites??'mobile'):(requestedYesNoWrites??(standardAnswers?'standard':'mobile'));
    if(record&&record.stage!=='verified'&&requestedYesNoWrites!==undefined&&yesNoWrites!==requestedYesNoWrites)fail('yes/no write mode changed since this workflow started');
 
-   const entry=kind!=='entry'?records.find(r=>r.key===input.enrollmentKey&&r.kind==='entry'&&r.stage==='verified'):null;
    if(kind!=='entry'&&!entry)fail('verified enrollment workflow required');
    const context=kind==='entry'?input:kind==='addition'?{...entry.context,entryDate:input.entryDate}:entry.context;
    if(kind!=='entry'&&Date.parse(input.exitDate??input.reviewDate)<Date.parse(context.entryDate))fail('review precedes entry');
@@ -301,10 +307,19 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    const expectedRevision=input.assessment.schemaRevision??internal.expectedRevision;
    if(expectedRevision!==undefined && expectedRevision!==discovered.schemaRevision)changed(currentForms);
    const schemaHash=journalSchema(discovered);
-   if(record&&record.schemaHash!==schemaHash)fail('program assessment configuration changed');
    let legacyEntrySchemaHash=record?.legacyEntrySchemaHash;
    if(legacyEntrySchemaHash!==undefined && legacyEntrySchemaHash!==entry?.schemaHash)fail('program assessment configuration changed');
-   if(entry&&entry.schemaHash!==schemaHash){
+   if(record&&record.schemaHash!==schemaHash){
+    // An adopted entry can predate optional groups that first appear in an unsubmitted review.
+    // Removing only the allowlisted optional parents must reproduce the complete original schema.
+    const allowed=internal.addedSubassessments;
+    if(!changedIntent||!entry?.adopted||record.schemaHash!==entry.schemaHash||!Array.isArray(allowed)||
+       !allowed.length||allowed.some(field=>typeof field!=='string'||!field))fail('program assessment configuration changed');
+    const previous=phase=>({assessment:phase.assessment,questions:phase.definition.questions.filter(q=>
+     !(q.questionType==='sub_assessment'&&q.mandatory===false&&allowed.includes(q.fieldName)))});
+    if(hash({providerId:context.providerId,entry:previous(discovered.entry),interim:previous(discovered.interim)})!==record.schemaHash)
+     fail('program assessment configuration changed');
+   }else if(entry&&entry.schemaHash!==schemaHash){
     if(entry.formSnapshot){
      // A later, explicitly dated standards revision can apply to a new review or exit.
      if(!discovered.formRevision || discovered.formRevision===entry.formSnapshot.formRevision ||
@@ -339,7 +354,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     if(plan.race&&Date.parse(at)>Date.now())fail('future Race and Ethnicity cannot be verified in Summary',{code:'FUTURE_RACE_ETHNICITY_UNSUPPORTED'});
     if(typeof enrollmentSession?.readRaceEthnicity!=='function'||typeof api.assessments.create!=='function')fail('Race and Ethnicity requires a standard writer and authoritative reader',{code:'RACE_ETHNICITY_READER_REQUIRED',fields:['HUD_RACEETHNICITY']});
     const stored=await readRaceAnswer(enrollmentSession,api.tenant,raceTarget,at);
-    if(plan.race&&record&&!record.raceWrites&&!raceAnswerMatches(stored,expectedRace,at))fail('repair legacy Race and Ethnicity with its existing effective date before resuming',{code:'RACE_ETHNICITY_REPAIR_REQUIRED',fields:['HUD_RACEETHNICITY']});
+    if(plan.race&&record&&!changedIntent&&!record.raceWrites&&!raceAnswerMatches(stored,expectedRace,at))fail('repair legacy Race and Ethnicity with its existing effective date before resuming',{code:'RACE_ETHNICITY_REPAIR_REQUIRED',fields:['HUD_RACEETHNICITY']});
    }
    const carriesBirthDate=plan.carry.includes('SVPPROFDOB'),hasBirthDate=plan.dateOfBirth!==undefined||carriesBirthDate;
    let carriedBirthDate;
@@ -362,7 +377,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      if(historicalDobAt)await birthDates.verify({...dobContext,dateOfBirth:plan.dateOfBirth,effectiveDate:at,...historicalDobEvidence()});
      else{
       const checked=await birthDates.validate({...dobContext,dateOfBirth:plan.dateOfBirth,effectiveDate:at,allowEntryCorrection:kind==='entry'});
-      if(checked?.effectiveDate&&restDate(checked.effectiveDate)>restDate(at)){
+      if(!checked?.historicalEntryBlank&&checked?.effectiveDate&&restDate(checked.effectiveDate)>restDate(at)){
        historicalDobAt=checked.effectiveDate;
        if(checked.historicalEffectiveDate&&restDate(checked.historicalEffectiveDate)<restDate(at))historicalDobFrom=checked.historicalEffectiveDate;
       }
@@ -429,12 +444,31 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     }
    }
    if(plan.ends.length&&(kind==='entry'||plan.ends.some(e=>Date.parse(e.endDate)>=Date.parse(at)||Date.parse(e.endDate)<Date.parse(context.entryDate))))fail('row closure must fall between entry and assessment');
+   const path={clientId:input.clientId,assessmentCode:code};
+   const persist=()=>store.write(scope(input.clientId),structuredClone(records));
+   const mobileRows=plan.rows.filter(row=>!row.body);
+   const standardTargets=[...plan.scalar,...plan.yesNo,...(plan.race?[plan.race.expected]:[]),...plan.mandatory];
+   const observe=async response=>{
+    const pendingRows=record?.steps.rows, pendingAnswers=record?.steps.standardAnswers;
+    if(kind==='entry'&&pendingRows?.rejected401&&!pendingRows.rowsObserved&&hasPlannedRows(response,mobileRows)){
+     pendingRows.rowsObserved=true;await persist();
+    }
+    if(kind==='entry'&&pendingAnswers?.state==='attempted'&&!pendingAnswers.observedAnswers&&
+       (pendingAnswers.rejected401||internal.priorStandardAnswersUnauthorized===true)&&
+       !blankTargets(response,standardTargets,input.clientId)){
+     pendingAnswers.observedAnswers=true;await persist();
+    }
+    return response;
+   };
+   const generic=async dateEffective=>observe(await api.assessments.get({path,query:{dateEffective}}));
    // An undated read omits rows dated after the server's current time, which can include this
    // assessment's own rows. Read at the later of now and the assessment instant.
-   const readCurrent=async()=>questions(await api.assessments.get({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:new Date(Math.max(Date.now(),Date.parse(at)+1000)).toISOString().slice(0,19)+'Z'}}));
+   const currentResponse=()=>generic(new Date(Math.max(Date.now(),Date.parse(at)+1000)).toISOString().slice(0,19)+'Z');
+   const readCurrent=async()=>questions(await currentResponse());
    // A generic read at exactly the effective instant returns null for yes/no answers saved at
    // that instant; one second later returns them. Scalar preflight and verification use this.
-   const readSaved=async()=>questions(await api.assessments.get({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:new Date(Date.parse(at)+1000).toISOString()}}));
+   const savedResponse=()=>generic(new Date(Date.parse(at)+1000).toISOString());
+   const readSaved=async()=>questions(await savedResponse());
    const assertStandardWritable=saved=>{
     const incompatible=[...plan.scalar,...plan.yesNo,...(plan.race?[plan.race.expected]:[])].filter(expected=>{
      const row=saved.find(q=>q.virt_field_name===expected.virt_field_name);
@@ -455,12 +489,12 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      if(collisions.length)fail('mobile scalar answer already exists at the effective date',{code:'MOBILE_ANSWER_EXISTS',step:'scalars',fields:collisions});
     }
    };
-   const initialResponse=await api.assessments.get({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:at}});
+   const initialResponse=await generic(at);
    datedFormChanged=Boolean(discovered[kind].genericSchema && genericFormHash(initialResponse,hash)!==discovered[kind].genericSchema);
-   if(!record)requireCurrent();
+   if(!record||changedIntent)requireCurrent();
    const initial=questions(initialResponse);
-   if(!record&&standardAnswers&&(plan.scalar.length||plan.yesNo.length||plan.race))assertStandardWritable(await readSaved());
-   if(!record&&!standardAnswers&&plan.scalar.length)assertScalarInsertable(await readSaved());
+   if((!record||changedIntent)&&standardAnswers&&(plan.scalar.length||plan.yesNo.length||plan.race))assertStandardWritable(await readSaved());
+   if((!record||changedIntent)&&!standardAnswers&&plan.scalar.length)assertScalarInsertable(await readSaved());
    const current=await readCurrent();
    const roleFrom=rows=>rows.find(q=>q.virt_field_name==='HUD_RELATIONTOHOH');
    const initialRole=roleFrom(initial),currentHead=roleFrom(current);
@@ -499,7 +533,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     const corrected=kind==='entry'?record?.correctedScalars?.[m.virt_field_name]:undefined;
     if(corrected)return {...m,expected:corrected.answer_value};
     const recorded=initial.find(q=>q.virt_field_name===m.virt_field_name)?.answer_value;
-    if(m.carry){
+    if(m.carry||standardAnswers&&m.expected===''&&recorded!=null&&recorded!==''){
      const question=definition.questions.find(q=>q.fieldName===m.virt_field_name),options=question.options.filter(o=>String(o.id)===String(recorded));
      const label=options.length===1?operationWriteLabel?.(question,options[0]):undefined;
      if(!label)fail(`carried mandatory answer ${m.virt_field_name} has no verified write label`,{code:'LOOKUP_WRITE_LABEL_UNAVAILABLE',fields:[m.virt_field_name]});
@@ -523,7 +557,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     if(start.length!==1||through.length!==1||!Number.isFinite(restDate(start[0].answer_value)))fail('end-date target interval missing');
     if(restDate(end.endDate)<restDate(start[0].answer_value))fail('end date precedes record start');
     if(through[0].answer_value&&restDate(through[0].answer_value)!==restDate(end.endDate))fail('record already has a different end date');
-    if(!record&&standardAnswers&&input.assessment.rowWriteMode!=='mobile-in-place'){
+    if((!record||changedIntent)&&standardAnswers&&input.assessment.rowWriteMode!=='mobile-in-place'){
      fail("ending an existing row in place requires rowWriteMode: 'mobile-in-place' because mobile writes can limit provider visibility",{code:'WORKFLOW_CONFIGURATION_INVALID',fields:['rowWriteMode']});
     }
    }
@@ -533,28 +567,72 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    }
    if(internal.preflight)requireCurrent();
    if(internal.preflight)return {assessmentCode:code,...(historicalDobAt?{historicalDobAt}:{}),...(historicalDobFrom?{historicalDobFrom}:{}),...(discovered.schemaRevision?{schemaRevision:discovered.schemaRevision}:{}),...(internal.pinSchema?{schemaHash}:{}),...(exitSchemaHash?{exitSchemaHash}:{})};
+   if(changedIntent){
+    if(record.assessmentCode!==code)fail('program assessment configuration changed');
+    if(record.schemaHash!==schemaHash){
+     // The same verified additive change applies to later reviews of the adopted entry.
+     for(const journal of [entry,record]){
+      journal.previousSchemaHashes=[...(journal.previousSchemaHashes??[]),journal.schemaHash];
+      journal.schemaHash=schemaHash;
+     }
+    }
+    record.previousIntentHashes=[...(record.previousIntentHashes??[]),record.intentHash];
+    record.intentHash=intentHash;record.ends=plan.ends;
+    if(plan.race)record.raceWrites='standard';else delete record.raceWrites;
+   }
    const wasVerified=record?.stage==='verified';
    if(record&&historicalDobAt)record.historicalDobAt=historicalDobAt;
    if(record&&historicalDobFrom)record.historicalDobFrom=historicalDobFrom;
    if(!record){record={version:1,key:input.key,kind,intentHash,schemaHash,...(historicalDobAt?{historicalDobAt}:{}),...(historicalDobFrom?{historicalDobFrom}:{}),...(legacyEntrySchemaHash?{legacyEntrySchemaHash}:{}),...(currentForms.schemaRevision?{formSnapshot:currentForms}:{}),...(exitSchemaHash?{exitSchemaHash}:{}),context:{clientId:input.clientId,providerId:context.providerId,type:context.type,entryDate:context.entryDate},assessmentCode:code,...(plan.race?{raceWrites:'standard'}:{}),...(yesNoWrites==='standard'?{yesNoWrites}:{}),answerWriteRoute:standardAnswers?'standard':'mobile',...(standardRowFields?{standardSubassessmentFields:[...standardRowFields]}:{}),stage:'pending',steps:{},rows:{},ends:plan.ends};records.push(record);}
-   const persist=()=>store.write(scope(input.clientId),structuredClone(records));await persist();
-   const step=async(name,inspect,submit)=>{
+   if(kind==='interim'&&!internal.owner&&!record.reviewTarget&&(!matches.length||changedIntent)){
+    record.reviewTarget={enrollmentKey:input.enrollmentKey,reviewDate:input.reviewDate};
+   }
+   await persist();
+   const stableEnrollmentId=record.steps.enrollment?.state==='verified'&&record.steps.enrollment.value===record.enrollmentId
+    ?record.enrollmentId:null;
+   const receipt=operation=>({operation,status:401,clientId:input.clientId,enrollmentId:record.enrollmentId,assessmentCode:code,effectiveDate:at,intentHash});
+   const mayRetry=async(previous,result,recovery)=>{
+    if(!recovery||wasVerified||kind!=='entry'||record.stage!=='pending'||!positive(stableEnrollmentId)||
+       record.enrollmentId!==stableEnrollmentId||record.assessmentCode!==code||!result.blank||
+       previous.state!=='attempted'||'value' in previous||'replay401Attempted' in previous||previous.observedAnswers||previous.rowsObserved||
+       record.correctedScalars||record.correctedRows||record.rowRegistrations||!object(record.rows)||Object.keys(record.rows).length||
+       Date.now()<Date.parse(at)+1000)return false;
+    const legacy=recovery.operation===standardAnswerPost&&internal.priorStandardAnswersUnauthorized===true&&
+     !internal.findEnrollment&&Object.keys(previous).length===1;
+    if(!legacy&&canonical(previous.rejected401)!==canonical(receipt(recovery.operation)))return false;
+    const entries=await enrollments(api,input.clientId,{enrollmentSession,writeAttempted:true});
+    const matching=entries.filter(e=>e.enrollmentProvider===context.providerId&&e.type===context.type&&e.isActive&&
+     restDate(e.projectStartDate)===restDate(context.entryDate));
+    if(matching.length!==1||matching[0].enrollmentId!==stableEnrollmentId||matching[0].projectExitDate!==null)return false;
+    return recovery.verifyBlank();
+   };
+   const step=async(name,inspect,submit,recovery)=>{
     let result=await inspect();const previous=record.steps[name];
     if(result.found){record.steps[name]={state:'verified',value:result.value};await persist();return result.value;}
     if(!previous&&wasVerified)throw new EnrollmentWorkflowError('verified step changed',{step:name});
-    if(previous)throw new EnrollmentWorkflowError(previous.state==='verified'?'verified step changed':'uncertain write requires reconciliation',{step:name});
+    if(previous&&!await mayRetry(previous,result,recovery))throw new EnrollmentWorkflowError(previous.state==='verified'?'verified step changed':'uncertain write requires reconciliation',{step:name});
     requireCurrent();
-    record.steps[name]={state:'attempted'};await persist();
-    let writeError;
+    record.steps[name]=previous?{...previous,replay401Attempted:true}:{state:'attempted',...(recovery?.operation===standardAnswerPost?{checkedStandardAnswers:true}:{})};
+    await persist();
+    let writeError, mobileRejection;
     operation.attempted=true;
-    try{await submit(result);}catch(error){writeError=error;}
+    try{await submit(result);}catch(error){
+     writeError=error;
+     if(!previous&&recovery&&result.blank&&rejectedPost(error,recovery.operation)){
+      if(recovery.operation===mobileRowPost)mobileRejection=receipt(mobileRowPost);
+      else{record.steps[name].rejected401=receipt(recovery.operation);await persist();}
+     }
+    }
     // A write response alone never establishes success or absence. Preserve its
     // diagnostic cause in memory while reconciliation remains authoritative.
     try{result=await inspect();}catch(readError){
      if(writeError===undefined)throw readError;
      throw new EnrollmentWorkflowError(readError instanceof EnrollmentWorkflowError?readError.reason:'uncertain write requires reconciliation',{step:name,cause:new AggregateError([writeError,readError],'Write and reconciliation failed')});
     }
-    if(!result.found)throw new EnrollmentWorkflowError('uncertain write requires reconciliation',{step:name,...(writeError===undefined?{}:{cause:writeError})});
+    if(!result.found){
+     if(mobileRejection&&result.blank){record.steps[name].rejected401=mobileRejection;await persist();}
+     throw new EnrollmentWorkflowError('uncertain write requires reconciliation',{step:name,...(writeError===undefined?{}:{cause:writeError})});
+    }
     record.steps[name]={state:'verified',value:result.value};await persist();return result.value;
    };
    const findEnrollment=async()=>{
@@ -629,29 +707,53 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     }
    };
    if(plan.yesNo.length||plan.race||plan.standardBody.length){
-    const body=[...explicitStandardBody,...mandatoryBody];
     const expected=[...(standardAnswers?plan.scalar:[]),...plan.yesNo,...(plan.race?[plan.race.expected]:[]),...mandatory.map(({expected,...q})=>({...q,answer_value:expected}))];
     const name=standardAnswers&&plan.standardBody.length
      ? (record.standardEntryAnswers?'standardEntryAnswers':'standardAnswers')
      : plan.yesNo.length?'yesno':'raceEthnicity';
+    const recovery=kind==='entry'&&name==='standardAnswers'?{operation:standardAnswerPost,verifyBlank:async()=>{
+     if(typeof api.enrollments?.getAssessment!=='function')return false;
+     const scoped=await observe(await api.enrollments.getAssessment({path,query:{dataCollectionPoint:'entry',providerName:discovered.provider.providerName,enrollmentType:context.type,startDate:context.entryDate}}));
+     return blankTargets(scoped,expected,input.clientId)&&blankTargets(await currentResponse(),expected,input.clientId)&&
+      blankTargets(await savedResponse(),expected,input.clientId);
+    }}:undefined;
     await step(name,async()=>{
-     const source=await readSaved();let found=expected.every(original=>{const q=kind==='entry'?record.correctedScalars?.[original.virt_field_name]??original:original,r=source.find(r=>r.virt_field_name===q.virt_field_name);return r&&r.question_type===q.question_type&&(r.question_id==null||r.question_id===q.question_id)&&sameAnswer(q,r.answer_value)&&(q.answer_value===''||restDate(r.date_effective)===restDate(at));});
+     const response=await savedResponse(),source=questions(response);
+     const matches=original=>{
+      const q=kind==='entry'?record.correctedScalars?.[original.virt_field_name]??original:original;
+      const r=source.find(row=>row.virt_field_name===q.virt_field_name);
+      return r&&r.question_type===q.question_type&&(r.question_id==null||r.question_id===q.question_id)&&sameAnswer(q,r.answer_value)&&(q.answer_value===''||restDate(r.date_effective)===restDate(at));
+     };
+     let found=expected.every(matches),blank=Boolean(recovery&&blankTargets(response,expected,input.clientId));
      if(plan.race){
-      found=raceAnswerMatches(await readRaceAnswer(enrollmentSession,api.tenant,raceTarget,at),expectedRace,at)&&found;
+      const stored=await readRaceAnswer(enrollmentSession,api.tenant,raceTarget,at);
+      found=raceAnswerMatches(stored,expectedRace,at)&&found;
+      blank=blank&&(!stored||restDate(stored.effectiveDate)<restDate(at));
+      if(!blank&&!found&&record.steps[name]?.rejected401&&!record.steps[name].observedAnswers){
+       record.steps[name].observedAnswers=true;await persist();
+      }
      }
      if(standardAnswers&&!found&&!record.steps[name]){
       assertStandardWritable(source);
       checkPreserved(source,preserved);
      }
-     return {found,value:expected.map(q=>q.virt_field_name)};
-    },()=>api.assessments.create({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:at},body}));
+     const matchedOptional=new Set(plan.scalar.filter(q=>!requiredFields.has(q.virt_field_name)&&matches(q)).map(q=>q.virt_field_name));
+     const body=[...explicitStandardBody.filter(q=>!matchedOptional.has(q.virt_field_name)),...mandatoryBody];
+     return {found,blank,body,value:expected.map(q=>q.virt_field_name)};
+    },({body})=>api.assessments.create({path,query:{dateEffective:at},body}),recovery);
    }
    // Group rows into one creation request. Partial success blocks resubmission until all rows reconcile.
    const writeRows=async(rows,standard)=>{
     if(!rows.length)return {};
     const name=standard?'standardRows':'rows';
+    const recovery=!standard&&kind==='entry'?{operation:mobileRowPost,verifyBlank:async()=>{
+     if(typeof api.assessmentsMobile?.getAnswers!=='function')return false;
+     return emptyRowParents(await savedResponse(),rows,input.clientId)&&emptyRowParents(await currentResponse(),rows,input.clientId)&&
+      emptyRowParents(await observe(await api.assessmentsMobile.getAnswers({path})),rows,input.clientId)&&
+      emptyRowParents(await currentResponse(),rows,input.clientId);
+    }}:undefined;
     return step(name,async()=>{
-    const source=await readCurrent(),matched=Object.create(null),missing=[],matchedIds=new Set();
+    const response=await currentResponse(), source=questions(response),matched=Object.create(null),missing=[],matchedIds=new Set();
     for(const row of rows){
      const parent=source.find(q=>q.virt_field_name===row.parentField);if(!Array.isArray(parent?.sub_assessment_answer_list))fail('subassessment read missing');
      const known=record.steps[name]?.value?.[row.key];
@@ -664,7 +766,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      checkPreserved(saved,preserved);
      if(!missing.length||!record.steps[name])checkPreserved(saved,requiredExpected);
     }
-    return {found:missing.length===0,value:matched,missing};
+    return {found:missing.length===0,value:matched,missing,blank:Boolean(recovery&&emptyRowParents(response,rows,input.clientId))};
    },({missing})=>{
     const grouped=new Map();for(const row of missing){let parent=grouped.get(row.parentField);if(!parent){parent={question_id:row.questionId,question_type:'sub_assessment',virt_field_name:row.parentField,answer_value:'',subAssessmentQuestionAnswers:[]};grouped.set(row.parentField,parent);}parent.subAssessmentQuestionAnswers.push(standard?row.body:{recordset_id:0,isDeleted:false,subAssessments:row.encoded});}
     if(standard){
@@ -672,9 +774,9 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      return api.assessments.create({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:at},body});
     }
     return api.assessmentsMobile.addAnswer({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:at},body:[...grouped.values()]});
-   });
+   },recovery);
    };
-   if(plan.rows.length)record.rows={...await writeRows(plan.rows.filter(r=>!r.body),false),...await writeRows(plan.rows.filter(r=>r.body),true)};
+   if(plan.rows.length)record.rows={...await writeRows(mobileRows,false),...await writeRows(plan.rows.filter(r=>r.body),true)};
    // DOB owns its own durable attempt journal. Run last so later assessment writes
    // do not invalidate its preservation check during recovery of an unfinished step.
    if(hasBirthDate){
@@ -682,7 +784,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     if(record.steps.birthDate?.state==='verified'){
      result=await verifyKnownBirthDate(record.steps.birthDate);
     }else if(plan.dateOfBirth!==undefined){
-     requireCurrent();operation.attempted=true;result=await birthDates.update({...dobContext,key:'enrollment-dob:'+hash({key:input.key,kind,clientId:input.clientId}),dateOfBirth:plan.dateOfBirth,effectiveDate:at,...historicalDobEvidence(),...(kind==='entry'?{entry:{enrollmentId:record.enrollmentId,assessmentName:discovered.entry.assessment.name}}:{})});
+     requireCurrent();operation.attempted=true;result=await birthDates.update({...dobContext,key:'enrollment-dob:'+hash({key:input.key,kind,clientId:input.clientId}),dateOfBirth:plan.dateOfBirth,effectiveDate:at,...historicalDobEvidence(),...(kind==='entry'?{entry:{enrollmentId:record.enrollmentId,assessmentName:discovered.entry.assessment.name},...(birthDates.historicalEntryBackfill?{entryTarget:{providerId:context.providerId,type:context.type}}:{})}:{})});
     }else result=await birthDates.verify({...dobContext,dateOfBirth:carriedBirthDate.dateOfBirth,effectiveDate:carriedBirthDate.effectiveDate,allowLater:true});
     const laterEffectiveDate=result.laterEffectiveDate??record.steps.birthDate?.laterEffectiveDate;
     const historicalEffectiveDate=result.historicalEffectiveDate??record.steps.birthDate?.historicalEffectiveDate;
@@ -770,6 +872,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      for(const r of snapshots){const membersForClient=members.filter(m=>m.clientId===r.target.clientId);if(membersForClient.length!==1||membersForClient[0].isActive===false||membersForClient[0].dateLeft||!Number.isFinite(restDate(membersForClient[0].dateJoined))||restDate(membersForClient[0].dateJoined)>r.start||!Array.isArray(r.s.householdClientIds)||ids.some(id=>!r.s.householdClientIds.includes(id)))fail('adoption household membership mismatch');}
     }
     const prepared=[];
+    let identifiedHead=false,hasBlankMember=false;
     for(const r of snapshots){
      const context={clientId:r.target.clientId,providerId:r.s.providerId,type:r.s.enrollmentType,entryDate:new Date(r.start).toISOString()};
      const existing=prior.get(r.target.clientId);
@@ -792,16 +895,30 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
        ? await api.enrollments.getAssessment({path,query:{dataCollectionPoint:'entry',providerName:discovered.provider.providerName,enrollmentType:context.type,startDate:context.entryDate}})
        : await api.assessments.get({path,query:{dateEffective:context.entryDate}}));
       const relationship=answers.find(q=>q.virt_field_name==='HUD_RELATIONTOHOH'),answer=relationship?.answer_value;
-      if(scoped&&(relationship?.client_id!==r.target.clientId||relationship.question_id!==headQuestion.questionId||relationship.question_type!=='lookup'||
-         !Number.isFinite(restDate(relationship.date_effective))||restDate(relationship.date_effective)>r.start)){
-       fail('adoption requires the original enrollment head relationship');
-      }
       const isHead=r.target.clientId===head.target.clientId;
-      if(self.length!==1||(!headQuestion.options.some(o=>String(o.id)===String(answer))||(String(answer)===String(self[0].id))!==isHead))fail('adoption requires the original enrollment head relationship');
+      const identified=relationship?.question_id===headQuestion.questionId&&relationship.question_type==='lookup'&&
+       answers.filter(row=>row.question_id===headQuestion.questionId).length===1;
+      if(native&&(relationship?.question_id!=null&&!identified||
+         relationship?.client_id!=null&&relationship.client_id!==r.target.clientId||
+         relationship?.date_effective!=null&&!(restDate(relationship.date_effective)<=r.start)))
+       fail('adoption requires the original enrollment head relationship');
+      const blankMember=native&&!isHead&&r.end===Infinity&&identified&&(answer===null||answer==='')&&
+       [relationship.answer_value_text,relationship.answer_value_code].every(value=>value==null||value==='');
+      if(scoped){
+       const clientMatches=relationship?.client_id===r.target.clientId;
+       const effective=restDate(relationship?.date_effective);
+       if(!identified||!(clientMatches||blankMember&&relationship.client_id===null)||
+          !(Number.isFinite(effective)&&effective<=r.start||blankMember&&relationship.date_effective===null))
+        fail('adoption requires the original enrollment head relationship');
+      }
+      if(self.length!==1||!blankMember&&(!headQuestion.options.some(o=>String(o.id)===String(answer))||(String(answer)===String(self[0].id))!==isHead))fail('adoption requires the original enrollment head relationship');
+      if(isHead)identifiedHead=identified;
+      if(blankMember)hasBlankMember=true;
      }
      if(existing&&(existing.enrollmentId!==r.target.enrollmentId||canonical(existing.context)!==canonical(context)||existing.schemaHash!==schemaHash))fail('adopted enrollment identity or configuration changed');
      prepared.push(existing??{version:1,key:household?memberKey(input.key,r.target.clientId):input.key,kind:'entry',adopted:true,intentHash,schemaHash,...(discovered.schemaRevision?{formSnapshot:discovered}:{}),context,enrollmentId:r.target.enrollmentId,assessmentCode:discovered.entry.assessment.code,stage:'verified',steps:{enrollment:{state:'verified',value:r.target.enrollmentId}},rows:{},ends:[]});
     }
+    if(hasBlankMember&&!identifiedHead)fail('adoption requires the original enrollment head relationship');
     const wasVerified=household?group?.stage==='verified':prior.get(input.clientId)?.stage==='verified';
     const results=prepared.map(r=>({key:r.key,outcome:wasVerified?'already-present':'verified',clientId:r.context.clientId,enrollmentId:r.enrollmentId,assessmentCode:r.assessmentCode,effectiveDate:r.context.entryDate,recordsetIds:structuredClone(r.rows)}));
     if(household){
@@ -899,7 +1016,8 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
       if (!ids.includes(person.clientId) || person.dateLeft || person.isActive !== true) return person;
       const joined = restDate(person.dateJoined);
       if (!Number.isFinite(joined) || joined <= additionDate ||
-       !isNativeRejoinDate(membershipRecords, context.householdId, person.clientId, new Date(joined).toISOString(), requestedDate)) return person;
+       !isNativeRejoinDate(membershipRecords, context.householdId, person.clientId, new Date(joined).toISOString(), requestedDate,
+        () => householdSnapshot(household[0], false).members)) return person;
       const hadEarlierMembership = people.some(prior =>
        prior.clientId === person.clientId && prior.isActive === true && prior.dateLeft && restDate(prior.dateLeft) < additionDate
       );
@@ -1249,7 +1367,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     return status;
    });
   },
-  discover:input=>execute('discover',()=>discover(input)),createEnrollment:input=>execute('createEnrollment',operation=>run('entry',input,{operation})),createInterim:input=>execute('createInterim',operation=>run('interim',input,{operation})),exitEnrollment:input=>execute('exitEnrollment',operation=>run('exit',input,{standaloneExit:true,operation})),
+  discover:input=>execute('discover',()=>discover(input)),createEnrollment:(input,options)=>execute('createEnrollment',operation=>run('entry',input,{operation,priorStandardAnswersUnauthorized:options?.priorStandardAnswersUnauthorized})),createInterim:(input,options)=>execute('createInterim',operation=>run('interim',input,{operation,recoverUnsubmitted:options?.recoverUnsubmitted,addedSubassessments:options?.addedSubassessments})),exitEnrollment:input=>execute('exitEnrollment',operation=>run('exit',input,{standaloneExit:true,operation})),
   async getStatus(input){
    return execute('getStatus',async()=>{
    fields(input,['clientId','key']);if(!positive(input.clientId))fail('client ID required');key(input.key);

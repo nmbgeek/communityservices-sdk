@@ -24,11 +24,11 @@ const stages=new Set(['temporary-attempted','temporary-active','temporary-verifi
 export async function openUiSession(options) {
  const connection=resolveUiConnection(options);
  options={...options,...connection};
- const session=await loginUiSession(options);
+ const {oktaOrigin,...session}=await loginUiSession(options);
  const auth=attachAuthentication(session.page,async()=>{
   const refreshed=await loginUiSession(options,session);
   session.passwordRecovery=refreshed.passwordRecovery;
- },()=>probeAuthentication(session.context,connection.moduleBaseUrl,Math.min(options.timeoutMs??90000,15000)),connection);
+ },()=>probeAuthentication(session.context,connection.moduleBaseUrl,Math.min(options.timeoutMs??90000,15000)),connection,{oktaOrigin,onSessionDiagnostic:options.onSessionDiagnostic});
  const close=session.close;
  session.ensureAuthenticated=()=>withPageLock(session.page,async()=>{});
  session.reauthenticate=()=>withPageLock(session.page,()=>auth.reauthenticate(),{authentication:false});
@@ -113,7 +113,7 @@ async function loginUiSession({chromium,tenant,moduleBaseUrl,envFile='.env',exec
      if(await waitForLogin(existing.page,timeoutMs)!=='dashboard')throw failure('RECOVERY_UNCERTAIN');
      session=existing;
     }
-    return {connection,browser,context:session.context,page:session.page,passwordRecovery:recovered?'restored-original':'not-needed',close:()=>browser.close()};
+    return {oktaOrigin,connection,browser,context:session.context,page:session.page,passwordRecovery:recovered?'restored-original':'not-needed',close:()=>browser.close()};
    };
    const temporary=env.HMIS_UI_PASSWORD+appendCharacter;
    // A lost save acknowledgement permits one authentication probe, never another save.

@@ -12,6 +12,50 @@ const same=(a,b)=>Object.entries(b).every(([k,v])=>a[k]===v);
 const id=n=>{if(!Number.isSafeInteger(n)||n<=0)throw Error('Positive client ID required');};
 const instant=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.000)?(?:Z|[+-]\d{2}:\d{2})$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s.slice(0,19)+'Z').toISOString().slice(0,19)===s.slice(0,19);
 
+const nameKeys=['firstName','middleName','lastName','suffix'];
+const hashShape=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+
+export const normalizeProfileAlias=alias=>alias.replace(/[()]/g,'');
+
+function validAliasCorrection(entry){
+ if(!Object.hasOwn(entry,'aliasCorrection'))return true;
+ const link=entry.aliasCorrection,old=link?.original;
+ return !entry.nameCorrection&&entry.version===1&&link?.version===1&&['rest','ui'].includes(link.via)&&
+  old?.version===1&&!old.aliasCorrection&&!old.nameCorrection&&['planned','rest-verified','ui-attempted'].includes(old.stage)&&
+  hashShape(old.keyHash)&&old.keyHash===entry.keyHash&&hashShape(old.intentHash)&&old.intentHash===entry.intentHash&&
+  hashShape(old.protectedHash)&&old.protectedHash===entry.protectedHash&&hashShape(old.restExpectedHash)&&hashShape(old.uiExpectedHash)&&
+  hashShape(entry.restExpectedHash)&&hashShape(entry.uiExpectedHash)&&link.correctedRestHash===entry.restExpectedHash&&
+  link.correctedUiHash===entry.uiExpectedHash&&hashShape(link.beforeUiHash)&&hashShape(link.beforeRestHash)&&
+  (entry.stage==='verified'?link.disposition==='superseded':
+   ['planned','rest-attempted','rest-verified','ui-attempted'].includes(entry.stage)&&link.disposition==='pending');
+}
+
+// Keep the original immutable; this same-key correction becomes terminal only with the verified successor.
+export function validProfileNameCorrection(entry){
+ if(!entry||typeof entry!=='object'||Array.isArray(entry)||!validAliasCorrection(entry))return false;
+ if(!Object.hasOwn(entry,'nameCorrection'))return true;
+ const link=entry.nameCorrection,old=link?.original;
+ return entry.version===1&&link?.version===1&&old?.version===1&&old.stage==='rest-attempted'&&!Object.hasOwn(old,'nameCorrection')&&validAliasCorrection(old)&&
+   hashShape(old.keyHash)&&old.keyHash===entry.keyHash&&hashShape(old.intentHash)&&old.intentHash!==entry.intentHash&&
+   hashShape(old.protectedHash)&&old.protectedHash===entry.protectedHash&&hashShape(old.restExpectedHash)&&hashShape(old.uiExpectedHash)&&
+   hashShape(entry.intentHash)&&hashShape(entry.restExpectedHash)&&hashShape(entry.uiExpectedHash)&&link.supersededBy===entry.intentHash&&
+   (entry.stage==='verified'?link.disposition==='superseded':
+    ['rest-attempted','rest-verified'].includes(entry.stage)&&link.disposition==='pending');
+}
+
+function isApostropheCorrection(entry,correction,clientId,changes,dateEffective){
+ const original=correction?.originalChanges;
+ if(!original||entry?.version!==1||entry.stage!=='rest-attempted'||entry.nameCorrection)return false;
+ if(!instant(dateEffective)||Date.parse(dateEffective)>Date.now())return false;
+ const keys=Object.keys(changes);
+ if(Object.keys(original).length!==keys.length||!keys.some(key=>original[key]!==changes[key]))return false;
+ const sameNames=keys.every(key=>nameKeys.includes(key)&&Object.hasOwn(original,key)&&typeof original[key]==='string'&&
+  changes[key]!==''&&changes[key].trim()===changes[key]&&original[key].replace(/[‘’]/g,"'")===changes[key]);
+ const allowedStatus=status=>status===undefined||Number.isInteger(status)&&(status>=500&&status<=599||[400,401,408,422,429].includes(status));
+ return sameNames&&digest({clientId,changes:original,dateEffective})===entry.intentHash&&
+  allowedStatus(entry.firstFailure?.httpStatus)&&allowedStatus(correction.firstHttpStatus);
+}
+
 /** Client Record section only. REST preserves the complete record; Sex uses the UI.
  * Durable hashes prevent replay of uncertain writes without retaining SSNs in the journal. */
 export function createClientProfile({api,ui,store,onDiagnostic}) {
@@ -26,7 +70,7 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
   if(!same(snapshot.values,pick(rest,restKeys)))throw Error('Client Record REST and UI disagree');
   return {clientId,...snapshot};
  };
- const update=async input=>{
+ const update=async(input,options)=>{
   if(!input||Object.keys(input).some(k=>!['key','clientId','changes','dateEffective'].includes(k)))throw Error('Unknown profile update field');
   const {key,clientId,dateEffective}=input;id(clientId);
   if(typeof key!=='string'||!key.trim()||key.length>200)throw Error('Stable profile update key required');
@@ -47,14 +91,19 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
   try{return await store.withLock(scope,async()=>{
    const entries=await store.read(scope);
    if(!Array.isArray(entries))throw Error('Invalid profile journal');
+   if(!entries.every(validProfileNameCorrection))throw Error('Invalid profile correction journal');
    let entry=entries.find(e=>e.keyHash===keyHash);
-   if(entries.filter(e=>e.keyHash===keyHash).length>1||entry&&entry.intentHash!==intentHash)throw Error('Profile key conflicts with an earlier intent');
+   const correction=entry&&entry.intentHash!==intentHash?options?.correctNameApostrophes:undefined;
+   const correctable=isApostropheCorrection(entry,correction,clientId,changes,dateEffective);
+   if(entries.filter(e=>e.keyHash===keyHash).length>1||entry&&entry.intentHash!==intentHash&&!correctable)throw Error('Profile key conflicts with an earlier intent');
    if(entries.some(e=>e.keyHash!==keyHash&&e.stage!=='verified'))throw Error('Another profile update is unresolved');
    if(entry&&(!['planned','rest-attempted','rest-verified','ui-attempted','verified'].includes(entry.stage)||entry.version!==1))throw Error('Invalid profile journal stage');
    const wasVerified=entry?.stage==='verified';
    let phase=entry?'reconciliation':'preflight';
    const persist=async stage=>{
     const next={...entry,version:1,keyHash,intentHash,stage};
+    if(next.aliasCorrection&&stage==='verified')next.aliasCorrection={...next.aliasCorrection,disposition:'superseded'};
+    if(next.nameCorrection&&stage==='verified')next.nameCorrection={...next.nameCorrection,disposition:'superseded'};
     const i=entries.findIndex(e=>e.keyHash===keyHash);
     const records=entries.slice();records[i<0?records.length:i]=next;
     await store.write(scope,structuredClone(records));
@@ -87,14 +136,105 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
      throw Error(`Unavailable Client Record choice: ${field}`);
     }
    }
-   const core=pick(rest,restKeys);
+   let core=pick(rest,restKeys);
    const checkSources=async(values,message)=>{
     if(!same(snapshot.values,values)){
      await failure('ui','REST_UI_DISAGREE','staff-review',trace?.sourceComparison(values,snapshot.values));
      throw Error(message);
     }
    };
+   const refreshSources=async()=>{
+    snapshot=await observe('ui');
+    rest=await observe('rest');
+    core=pick(rest,restKeys);
+    await checkSources(core,'Client Record REST and UI disagree');
+   };
    await checkSources(core,'Client Record REST and UI disagree');
+   const normalizeCarriedAlias=options?.normalizeAliasParentheses===true&&!Object.hasOwn(changes,'search_alias')&&
+    typeof core.search_alias==='string'&&/[()]/.test(core.search_alias)&&!correctable&&!entry?.nameCorrection&&!entry?.aliasCorrection;
+   const restNeeded=!same(core,restChanges);
+   const sexNeeded=changes.sex!==undefined&&snapshot.values.sex!==changes.sex;
+   const guardedUi=normalizeCarriedAlias&&sexNeeded&&!restNeeded&&
+    (!entry||['rest-verified','ui-attempted','planned'].includes(entry.stage));
+   const guardedRest=normalizeCarriedAlias&&restNeeded&&!entry;
+   if(guardedUi||guardedRest){
+    const beforeUiHash=digest(snapshot.values),beforeRestHash=digest(core),protectedHash=digest(pick(rest,protectedKeys));
+    const originalTarget={...core,...restChanges},originalUi={...originalTarget,sex:changes.sex??snapshot.values.sex};
+    const original=entry??{version:1,keyHash,intentHash,stage:'planned',protectedHash,
+     restExpectedHash:digest(originalTarget),uiExpectedHash:digest(originalUi)};
+    if(rest.isActive!==true||original.protectedHash!==protectedHash||digest(originalTarget)!==original.restExpectedHash||
+       digest(originalUi)!==original.uiExpectedHash||entry&&guardedUi&&snapshot.values.sex!=='')throw Error('Profile alias correction needs review');
+    await refreshSources();
+    if(rest.isActive!==true||digest(snapshot.values)!==beforeUiHash||digest(core)!==beforeRestHash||
+       digest(pick(rest,protectedKeys))!==protectedHash)throw Error('Profile alias correction needs review');
+    const target={...originalTarget,search_alias:normalizeProfileAlias(core.search_alias)},uiTarget={...originalUi,search_alias:target.search_alias};
+    const restExpectedHash=digest(target),uiExpectedHash=digest(uiTarget);
+    entry={protectedHash,restExpectedHash,uiExpectedHash,
+     aliasCorrection:{version:1,via:guardedUi?'ui':'rest',disposition:'pending',original,beforeUiHash,beforeRestHash,
+      correctedRestHash:restExpectedHash,correctedUiHash:uiExpectedHash}};
+    if(trace)entry.protectedFieldTags=trace.protectedTags({...uiTarget,...pick(rest,protectedKeys)});
+    if(guardedRest)await persist('planned');
+   }
+   if(entry?.aliasCorrection?.via==='ui'){
+    // A pending attempted save is reconciled by reading both interfaces. It never clicks again.
+    if(guardedUi){
+     phase='write';
+     try{
+      await ui.updateSex({clientId,sex:changes.sex,expected:snapshot.values,normalizeAliasParentheses:true,beforeSave:async()=>{
+       const latest=await readRest(clientId);
+       if(latest.isActive!==true||digest(pick(latest,restKeys))!==entry.aliasCorrection.beforeRestHash||
+        digest(pick(latest,protectedKeys))!==entry.protectedHash)throw Error('Profile alias correction needs review');
+       await persist('ui-attempted');if(trace)trace.writes.ui='unknown';
+      },...(trace?{afterSaveClick:()=>{trace.writes.ui='dispatched';}}:{})});
+      if(trace&&trace.writes.ui==='unknown')trace.writes.ui='dispatched';
+     }catch(error){
+      await failure('ui',entry.stage==='ui-attempted'?'UI_SAVE_UNCONFIRMED':'UI_PREPARATION_FAILED','verify-same-key',undefined,error);
+      throw error;
+     }
+     phase='final';
+     await refreshSources();
+    }
+    if(rest.isActive!==true||digest(pick(rest,protectedKeys))!==entry.protectedHash){
+     await failure('rest','PROTECTED_FIELDS_CHANGED','staff-review');throw Error('Unrequested profile fields changed; reconcile before continuing');
+    }
+    if(digest(core)!==entry.restExpectedHash||digest(snapshot.values)!==entry.uiExpectedHash){
+     await failure('ui','UI_TARGET_MISMATCH','staff-review');throw Error('Client Record UI save unresolved or changed; refusing another save');
+    }
+    await persist('verified');trace?.record(entry,'ui',phase,'PROFILE_VERIFIED','none');
+    return {clientId,key,outcome:wasVerified?'already-present':'verified',values:snapshot.values};
+   }
+   if(entry?.aliasCorrection?.via==='rest'){
+    if(entry.stage==='planned'&&digest(core)!==entry.restExpectedHash&&
+       (digest(core)!==entry.aliasCorrection.beforeRestHash||digest(snapshot.values)!==entry.aliasCorrection.beforeUiHash))
+     throw Error('Profile alias correction needs review');
+    restChanges.search_alias=normalizeProfileAlias(core.search_alias);
+   }
+   if(correctable){
+    const previous=entry,before=correction.approvedBefore,changedKeys=Object.keys(changes);
+    const checkCorrection=()=>{
+     const target={...core,...changes},oldTarget={...core,...correction.originalChanges};
+     const namesValid=nameKeys.every(k=>typeof target[k]==='string'&&target[k].length<=limits[k]&&
+       !/[^A-Za-zÀ-ÖØ-öø-ÿ0-9 "'\x60.\-]/u.test(target[k]));
+     if(rest.isActive!==true||!namesValid||!target.firstName.trim()||!target.lastName.trim()||
+       typeof core.search_alias!=='string'||core.search_alias.length>limits.search_alias||
+       (core.socSecNo!==''&&!/^\d{9}$/.test(core.socSecNo))||
+       digest(oldTarget)!==previous.restExpectedHash||digest({...oldTarget,sex:snapshot.values.sex})!==previous.uiExpectedHash||
+       digest(pick(rest,protectedKeys))!==previous.protectedHash)throw Error('Profile apostrophe correction needs review');
+     if(same(core,changes))return 'saved';
+     if(!before||Object.keys(before).length!==changedKeys.length||!changedKeys.every(k=>
+        Object.hasOwn(before,k)&&typeof before[k]==='string'&&before[k]===core[k]))throw Error('Profile apostrophe correction needs review');
+     return 'before';
+    };
+    const first=checkCorrection();
+    await refreshSources();
+    const second=checkCorrection();
+    if(first==='saved'&&second!=='saved')throw Error('Profile apostrophe correction needs review');
+    const target={...core,...changes},uiTarget={...target,sex:snapshot.values.sex},protectedValues=pick(rest,protectedKeys);
+    // Only persist immediately before dispatch, or during read-only verification of an already-saved target.
+    entry={stage:'rest-attempted',restExpectedHash:digest(target),uiExpectedHash:digest(uiTarget),protectedHash:previous.protectedHash,
+     nameCorrection:{version:1,original:previous,supersededBy:intentHash,disposition:'pending'}};
+    if(trace)entry.protectedFieldTags=trace.protectedTags({...uiTarget,...protectedValues});
+   }
    if(!entry){
     const target={...core,...restChanges},uiTarget={...target,sex:changes.sex??snapshot.values.sex},protectedValues=pick(rest,protectedKeys);
     entry={restExpectedHash:digest(target),protectedHash:digest(protectedValues),uiExpectedHash:digest(uiTarget)};
@@ -118,7 +258,7 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
    }
    let restMatches=digest(pick(rest,restKeys))===entry.restExpectedHash;
    if(!restMatches){
-    if(entry.stage!=='planned'){
+    if(entry.stage!=='planned'&&!correctable){
      await failure('rest','REST_TARGET_MISMATCH','staff-review',restComparison());
      throw Error('REST profile update unresolved or changed; refusing another write');
     }

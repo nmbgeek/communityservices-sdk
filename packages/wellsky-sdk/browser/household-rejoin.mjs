@@ -1,11 +1,26 @@
 // Native Re-join uses a date picker. Keep the exact REST timestamp it produced so
 // an earlier Entry on that calendar day can use the verified interval across workflows.
-export function isNativeRejoinDate(records, householdId, clientId, joined, requested) {
+export function isNativeRejoinDate(records, householdId, clientId, joined, requested, readMemberships) {
   if (joined.slice(0, 10) !== requested.slice(0, 10)) return false;
   // Older integrations recognized native 12:00Z joins without a per-member receipt.
-  return joined.endsWith('T12:00:00.000Z') || records.some(record =>
-    record?.householdId === householdId && record.finished?.includes(clientId) &&
-    record.rejoinedAt?.[clientId] === joined);
+  if (joined.endsWith('T12:00:00.000Z')) return true;
+  return records.some(record => {
+    if (record?.householdId !== householdId || !Array.isArray(record.finished) || !record.finished.includes(clientId)) return false;
+    if (record.rejoinedAt?.[clientId] === joined) return true;
+    // Older includeMembers receipts kept the final roster but no per-member timestamp.
+    // Verify its complete history for this person against the current REST read.
+    if (record.version !== 1 || record.stage !== 'verified' || record.attempt || record.rejoinedAt || record.memberHistory ||
+        record.target?.householdId !== householdId || !Array.isArray(record.target.members) || !readMemberships) return false;
+    const saved = record.target.members.filter(member => member?.clientId === clientId);
+    const current = saved.filter(member => member.isActive === true && !member.dateEnded);
+    if (current.length !== 1 || current[0].head !== false || current[0].dateJoined !== joined) return false;
+    if (!saved.some(member => member.isActive === true && typeof member.dateEnded === 'string' &&
+        member.dateEnded.slice(0, 10) < requested.slice(0, 10))) return false;
+    const live = readMemberships().filter(member => member.clientId === clientId);
+    const intervals = members => members.map(m => JSON.stringify([m.dateJoined, m.dateEnded, m.isActive, m.head, m.relationship])).sort();
+    const observed = intervals(live);
+    return saved.length === live.length && intervals(saved).every((interval, index) => interval === observed[index]);
+  });
 }
 
 /** Append a membership interval without resending an ended row through WellSky's household PUT.
@@ -109,7 +124,7 @@ export function createMembershipAdder({
             "HOUSEHOLD_MEMBERSHIP_AMBIGUOUS",
             "Several active memberships match the requested person",
           );
-        const nativeJoinOnRequestedDay = current().length === 1 && isNativeRejoinDate(entries, householdId, target.clientId, current()[0].dateJoined, target.dateJoined)
+        const nativeJoinOnRequestedDay = current().length === 1 && isNativeRejoinDate(entries, householdId, target.clientId, current()[0].dateJoined, target.dateJoined, () => household.members)
           && previous.some(m => m.isActive && m.dateEnded && day(m.dateEnded) < day(target.dateJoined));
         if (record.attempt?.clientId !== target.clientId && current().some(m => m.dateJoined > target.dateJoined) && !nativeJoinOnRequestedDay)
           fail(

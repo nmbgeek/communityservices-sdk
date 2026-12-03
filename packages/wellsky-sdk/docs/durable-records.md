@@ -40,7 +40,7 @@ const mapping = await clients.lookup(sourcePersonId);
 
 Name and SSN candidate matches raise `POSSIBLE_DUPLICATE` with `candidateClientIds`. They never select, link, or merge a person automatically. After reviewing those candidates, an application can explicitly create a distinct person with `allowDistinctClient: true`. Retain that flag with the original intent on retries. The helper does not perform demographic deduplication or fuzzy matching.
 
-If the create response is lost before an ID is durably saved, `CLIENT_CREATE_UNCERTAIN` blocks another create. Verify the server's creation receipt or the target record independently. Only then call:
+If the create response is lost before an ID is durably saved, the default behavior raises `CLIENT_CREATE_UNCERTAIN`. After independently verifying the server's receipt or the target record, record the ID under the original source key.
 
 ```js
 const recovered = await clients.resolveCreated({
@@ -49,6 +49,14 @@ const recovered = await clients.resolveCreated({
 ```
 
 This records an explicitly verified mapping and performs no server write. It does not find the client for you. Never obtain the ID by automatically choosing a name or DOB match. An ID already mapped to another source is rejected.
+
+`createClientCreator({api, store, normalizeNamePart, formatNewName})` accepts application name rules. `normalizeNamePart(value)` can normalize characters such as curly apostrophes. `formatNewName(value, field)` can capitalize a newly submitted first, middle or last name or suffix. The SDK searches exact names under each spelling and verifies the spelling actually sent. Resumed jobs preserve the capitalization used on their first submission.
+
+For an independently confirmed household member who is a different person, pass both `excludedCandidateIds` and `canExcludeCandidate(row)` in the second argument to `create`. The ID must be in the list and the current record must satisfy the predicate. If WellSky returns an excluded ID or one already mapped to another source, the journal records the conflict and blocks automatic creation on retry. Resolve the client ID independently before calling `resolveCreated`.
+
+Pass `checkMissing` in that same argument when normalization changes the submitted spelling or when recovering a missing receipt. The application searches using its additional identity evidence and returns `'missing'`, `'possible-match'`, or `'incomplete'`. Only `'missing'` permits the SDK to proceed to its exact name and SSN queries under the journal lock. A possible match, an incomplete result or a failed search blocks creation.
+
+For a missing receipt, wait at least two minutes after the recorded attempt. For older journals without a timestamp, the first recovery check starts this interval. A bounded retry requires fresh negative results from both searches. If an older journal already retried the original spelling, it can attempt a newly normalized spelling once under those same checks. Keep the original key and journal to preserve the submitted spelling and attempt history.
 
 Supported creation fields are names, suffix, alias, name quality, SSN and its quality, veteran status, and the explicit effective instant. Use the [DOB helper](profiles.md#birth-dates) for calendar birth dates and the profile/assessment helpers for other fields. Unsupported fields are rejected. The exact input and result contracts are in [client-creation.d.mts](../browser/client-creation.d.mts).
 
@@ -94,7 +102,7 @@ Household membership is separate from program enrollment. After creating the hou
 
 Creation and changes reconcile exact saved state after uncertain responses. Completed retries also recognize subsequent verified changes in the same journal. An unresolved write blocks other writes for the same head or household. Work for independent households can continue. See [households.d.mts](../browser/households.d.mts) for all methods.
 
-Pass `{reuseContainingHousehold: true}` as the second argument of `households.create` to reuse an existing household of the requested type that contains the cohort. A member may have left and rejoined. Each member must have one matching relationship at their requested `dateJoined` and at selection, with the same head at both instants. The SDK excludes a candidate whose complete membership history establishes a different sole head at entry and selection. It journals the selected identity and membership intervals, then verifies them with a fresh household read. Reuse performs no household write. If no candidate contains the cohort, the normal journaled create path applies. Multiple candidates, conflicting relationships, overlaps, unclear boundaries, or changed selection evidence raise `HOUSEHOLD_MEMBERSHIP_AMBIGUOUS` with `nextAction: 'staff-review'`. Keep the original key and options on retry.
+Pass `{reuseContainingHousehold: true}` as the second argument of `households.create` to reuse an existing household of the requested type that contains the cohort. A member may have left and rejoined. Each member must have one matching relationship at their requested `dateJoined` and at selection, with the same head at both instants. The SDK excludes a candidate whose complete membership history establishes a different sole head at entry and selection. It journals the selected identity and membership intervals, then verifies them with a fresh household read. Reuse performs no household write. If no candidate contains the cohort, the normal journaled create path applies. A unique exact current roster takes precedence over larger qualifying households. Ties, conflicting relationships, overlaps, unclear boundaries, or changed selection evidence raise `HOUSEHOLD_MEMBERSHIP_AMBIGUOUS` with `nextAction: 'staff-review'`. Keep the original key and options on retry.
 
 ### Reuse a household for Coordinated Entry
 
@@ -111,13 +119,17 @@ const reused = await households.create({
 }, {reuseContainingHousehold: 'membership-only'});
 ```
 
-This mode ignores Household Type and Household tab relationship labels. It requires one household with the requested head and members covered by unambiguous intervals at their supplied dates and at selection. The helper rereads the selected household and records the choice in the journal. It leaves the Household tab untouched. `HOUSEHOLD_REUSE_NOT_FOUND› means no household met the selection criteria. Multiple eligible households or ambiguous membership data raise `HOUSEHOLD_MEMBERSHIP_AMBIGUOUS›.
+This mode ignores Household Type and Household tab relationship labels. It requires one household with the requested head and members covered by unambiguous intervals at their supplied dates and at selection. The helper rereads the selected household and records the choice in the journal. It leaves the Household tab untouched. `HOUSEHOLD_REUSE_NOT_FOUND` means no household met the selection criteria. A unique exact current roster takes precedence over a larger matching roster. Ties among the best matches or ambiguous membership data raise `HOUSEHOLD_MEMBERSHIP_AMBIGUOUS`.
+
+Use `households.activePeers(clientId)` to read the distinct other clients with open memberships in the same active households. The helper checks the complete paginated list. A failed list read propagates to the caller. Use `households.hasOperation(key)` to check this tenant’s journal before resuming an old operation. A present key may still have an unresolved write.
 
 ### Rejoin a former household member
 
 Use `households.includeMembers({key, householdId, headClientId, members})` to add returning and first-time members together. Each member supplies `clientId`, `relationship`, and a timezone-qualified `dateJoined`. Use the same key, member IDs, dates, and relationships on retry. The result includes the verified household snapshot and the number of writes verified from this call.
 
 For a returning member, the browser opens **Manage Household → Previous Household Members → Re-join Household**. It selects the client under the intended household, verifies the date and non-head relationship, journals the attempted save, and checks the result through REST. The native form takes a calendar date. Training REST reads have returned both 12:00 UTC and 17:00 UTC for a native rejoin on the selected date. The SDK verifies the calendar date, the new open period, and the complete prior roster, then journals the exact timestamp. Use the same durable store for membership and enrollment so a CE Entry earlier that day can use the verified period. A first-time REST addition still uses its exact join instant.
+
+Older completed `includeMembers` receipts stored the final household roster. When that receipt identifies the returning member, the SDK compares all of their saved intervals with a fresh REST read. Matching earlier and open intervals allow a same-day Entry to use the previously verified membership.
 
 First-time members use a standard household update containing just the new member. Training showed that including an ended period and a new period for the same client in a REST update can overwrite history. The helper verifies every prior membership and the single new open period before continuing the batch. If a save response is lost, retry with the same key to reconcile the readback. A deleted membership without an eligible ended period requires review in Manage Household.
 

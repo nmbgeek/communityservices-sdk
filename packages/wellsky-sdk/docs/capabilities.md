@@ -15,7 +15,7 @@ The generated client covers the pinned V2/V3 Swagger operations. The following f
 | Enrollment and assessment answers | `createEnrollmentWorkflow` | Discovers defaults, saves per-client answers/rows, verifies and reconciles; existing clients required |
 | Yes/no answer writes | `assessments.create`, `createEnrollmentWorkflow` (default) | Standard writes store Yes/No with every mandatory answer; mobile writes store them empty (reproduced November 2, 2026). Generic reads need a query one second after the effective instant. See [yes/no acceptance](assessments.md#yesno-answer-acceptance). |
 | Coordinated Entry Events | `createCoordinatedEntryEventRecorder` | One journaled row per event through the standard endpoint, keeping provider locations and yes/no results that mobile writes drop; live sandbox acceptance November 2, 2026. Requires an instrument without mandatory questions. |
-| Client creation | `createClientCreator` | Durable source mapping; candidate detection without merging; lost receipt requires explicit verified ID |
+| Client creation | `createClientCreator` | Durable source mapping; candidate detection without merging; lost receipt accepts an independently verified ID or an opt-in retry after complete negative searches |
 | Household creation and membership | `createHouseholds` | Stable keys, preserved history, later members, non-head departures and relationship changes; no head replacement or household closure |
 | Household enrollment | `createHouseholdEnrollment` | Existing household and at least two initial clients including head; per-member plans and IDs |
 | Later child or member | `addHouseholdMembers` | Must already belong to household; own later entry date, assessment, and DOB; existing dates preserved |
@@ -29,7 +29,7 @@ The generated client covers the pinned V2/V3 Swagger operations. The following f
 | Existing verification end dates | `api.subassessments.setEndDate` | Preserves row ID and other values, verifies result; no blind resend or delete/recreate |
 | Race and Ethnicity | `createRaceEthnicity`, enrollment workflow | Standard REST writes plus raw demographic verification; single/multiple selections and explicit current-answer repair verified in a sandbox November 16, 2026. Newer answers and future dates block writes. |
 | Client Record fields | `createClientProfile` | Names, SSN, quality, veteran fields via preserved REST update; Sex via UI. Legacy Gender is not Sex |
-| DOB | `createDateOfBirth`, workflow `birthDates` | Calendar-date encoding, UI/API agreement, same-entry timestamp correction via UI; no arbitrary historical correction |
+| DOB | `createDateOfBirth`, workflow `birthDates` | Calendar-date encoding, UI/API agreement, same-entry timestamp correction via UI and scoped backfill for a verified blank Entry with a later matching DOB |
 | Independent needs | `createNeedRecorder`, `createNeedUi` | Add Need form, explicit status/outcome, durable key, no service/referral creation |
 | Service types and AIRS taxonomy | `createNeedUi().listServiceTypes` / `listServiceQuicklist` | Tenant-wide active assignable codes and separate program quicklists; not service eligibility |
 | Shelters and bed stays | `createShelters`, `createShelterUi`; [shelter guide](shelters.md) | Named-bed household check-in/checkout, same-program guards, durable retries; no overflow or inactivity scheduler |

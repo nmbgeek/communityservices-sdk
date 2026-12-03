@@ -29,7 +29,7 @@ export {createEnrollmentDeletion,createEnrollmentDeletionUi,EnrollmentDeletionEr
 export {createExitDeletion, createExitDeletionUi, ExitDeletionError} from './exit-deletion.mjs';
 
 export {SessionInterruptedError} from './session-authentication.mjs';
-export {createClientProfile} from './client-profile.mjs';
+export {createClientProfile,validProfileNameCorrection,normalizeProfileAlias} from './client-profile.mjs';
 export {createClientProfileUi} from './client-profile-ui.mjs';
 export {createDateOfBirth,validateBirthDate} from './date-of-birth.mjs';
 export {createDateOfBirthUi} from './date-of-birth-ui.mjs';

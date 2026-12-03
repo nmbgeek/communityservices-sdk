@@ -1,7 +1,7 @@
 const testTenant=process.env.WELLSKY_TEST_TENANT??'tenant-b';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createClientProfile} from '@choiceapps/communityservices-sdk/browser';
+import {createClientProfile,createClientProfileUi,normalizeProfileAlias,resolveUiConnection,validProfileNameCorrection} from '@choiceapps/communityservices-sdk/browser';
 
 function fixture(){
  const base={firstName:'Synthetic',middleName:'Old',lastName:'Client',suffix:'',search_alias:'Alias',socSecNo:'999001234',nameDataQuality:'Full Name Reported',ssnDataQuality:'Full SSN Reported (HUD)',veteranStatus:'No (HUD)'};
@@ -194,4 +194,158 @@ test('a successful readback of a PUT with a lost response retains first failure 
  assert.equal((await f.helper(e=>events.push(e)).update(input({middleName:'New'}))).outcome,'already-present');
  assert.deepEqual(events.at(-1).writes,{rest:'read-only',ui:'read-only'});
  assert.equal(events.at(-1).firstFailure.dispatch,'unknown');assert.equal(f.counts().restWrites,1);
+});
+
+const aliasOptions={normalizeAliasParentheses:true};
+const journal=f=>[...f.entries.values()][0][0];
+
+test('an inherited alias is cleaned only during a required save',async()=>{
+ const f=fixture(),alias=' A(B) [C] ',cleaned=' AB [C] ';
+ assert.equal(normalizeProfileAlias(alias),cleaned);
+ f.setRest({search_alias:alias});
+ await f.helper().update(input({middleName:'Old'}),aliasOptions);
+ assert.equal(f.getRest().search_alias,alias);
+ assert.equal(f.calls.length,0);
+ const request={...input({middleName:'New'}),key:'change'};
+ await f.helper().update(request,aliasOptions);
+ assert.equal(f.calls[0].search_alias,cleaned);
+ assert.equal(f.calls[0].socSecNo,'999001234');
+ assert.equal((await f.helper().update(request)).outcome,'already-present');
+ const correction=[...f.entries.values()][0][1];
+ assert.ok(validProfileNameCorrection(correction));
+ assert.equal(correction.aliasCorrection.disposition,'superseded');
+ assert.equal(correction.aliasCorrection.via,'rest');
+ assert.doesNotMatch(JSON.stringify(correction),/A\(B\)|999001234/);
+ assert.equal(f.calls.length,1);
+ const explicit={...input({search_alias:'My (alias)'}),key:'explicit'};
+ await f.helper().update(explicit,aliasOptions);
+ assert.equal(f.getRest().search_alias,'My (alias)');
+});
+
+test('a corrective UI save archives the original attempt, and a lost receipt reconciles without another click',async()=>{
+ for(const committed of [false,true]){
+  const f=fixture(),request=input({sex:'Female'});
+  f.setRest({search_alias:'(Alias)'});
+  f.setSex('');
+  let clicks=0;
+  f.ui.updateSex=async args=>{
+   await args.beforeSave();
+   clicks++;
+   if(committed&&args.normalizeAliasParentheses){
+    f.setRest({search_alias:normalizeProfileAlias(args.expected.search_alias)});
+    f.setSex(args.sex);
+   }
+   throw Error('lost');
+  };
+  await assert.rejects(f.helper().update(request),/lost/);
+  const original=structuredClone(journal(f));
+  await assert.rejects(f.helper().update(request,aliasOptions),/lost/);
+  assert.equal(clicks,2);
+  assert.deepEqual(journal(f).aliasCorrection.original,original);
+  assert.equal(journal(f).aliasCorrection.disposition,'pending');
+  if(committed)assert.equal((await f.helper().update(request)).outcome,'verified');
+  else await assert.rejects(f.helper().update(request,aliasOptions),/refusing another save/);
+  assert.equal(clicks,2);
+  assert.equal(f.calls.length,0);
+ }
+});
+
+test('only an evidenced apostrophe correction can supersede a previously attempted name',async()=>{
+ for(const alreadySaved of [false,true]){
+  const f=fixture(),put=f.api.clients.update;
+  const originalChanges={lastName:'O’Test'},changes={lastName:"O'Test"};
+  f.api.clients.update=async()=>{throw Object.assign(Error('rejected'),{status:422});};
+  await assert.rejects(f.helper().update(input(originalChanges)),/rejected/);
+  const original=structuredClone(journal(f)),request=input(changes);
+  const options={correctNameApostrophes:{originalChanges,firstHttpStatus:422}};
+  f.api.clients.update=put;
+  await assert.rejects(f.helper().update(request,{correctNameApostrophes:{...options.correctNameApostrophes,firstHttpStatus:403}}),/conflicts/);
+  await assert.rejects(f.helper().update(input({lastName:'Unrelated'}),options),/conflicts/);
+  await assert.rejects(f.helper().update(request,options),/needs review/);
+  assert.deepEqual(journal(f),original);
+  if(alreadySaved)f.setRest(changes);
+  else options.correctNameApostrophes.approvedBefore={lastName:'Client'};
+  assert.equal((await f.helper().update(request,options)).outcome,'verified');
+  assert.equal(f.getRest().lastName,changes.lastName);
+  assert.equal((await f.helper().update(request)).outcome,'already-present');
+  assert.equal(f.calls.length,alreadySaved?0:1);
+  const corrected=journal(f);
+  assert.ok(validProfileNameCorrection(corrected));
+  assert.deepEqual(corrected.nameCorrection.original,original);
+  assert.equal(corrected.nameCorrection.disposition,'superseded');
+  corrected.nameCorrection.original.keyHash='corrupt';
+  assert.equal(validProfileNameCorrection(corrected),false);
+  await assert.rejects(f.helper().update(request),/Invalid profile correction journal/);
+ }
+});
+
+test('a change to protected fields aborts the apostrophe correction before dispatch',async()=>{
+ const f=fixture(),put=f.api.clients.update,get=f.api.clients.get;
+ const originalChanges={lastName:'O’Test'};
+ f.api.clients.update=async()=>{throw Error('rejected');};
+ await assert.rejects(f.helper().update(input(originalChanges)),/rejected/);
+ let reads=0;
+ f.api.clients.update=put;
+ f.api.clients.get=async args=>{
+  if(++reads===2)f.setRest({phone:'555-0101'});
+  return get(args);
+ };
+ await assert.rejects(f.helper().update(input({lastName:"O'Test"}),{
+  correctNameApostrophes:{originalChanges,approvedBefore:{lastName:'Client'}},
+ }),/needs review/);
+ assert.equal(f.calls.length,0);
+ assert.equal(journal(f).nameCorrection,undefined);
+});
+
+test('Client Record DOM verifies an alias and Sex save and classifies validation without exposing the alert text',
+ {skip:!process.env.WELLSKY_TEST_CHROME},async()=>{
+ const {chromium}=await import('playwright-core');
+ const browser=await chromium.launch({executablePath:process.env.WELLSKY_TEST_CHROME,headless:true});
+ try{
+  const base=resolveUiConnection({tenant:testTenant}).moduleBaseUrl;
+  for(const mode of ['saved','characters','validation']){
+   const page=await browser.newPage();
+   const cells=controls=>controls.map(([label,input])=>'<tr><td>'+label+'</td><td>'+input+'</td></tr>').join('');
+   const choices=values=>'<select><option>-Select-</option>'+values.map(value=>'<option>'+value+'</option>').join('')+'</select>';
+   await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:`
+    <div id="client"></div><button role="tab">Client Information</button><button role="tab">Summary</button>
+    <button onclick="location.hash='clientPointClientMain'">Exit</button><button role="tab">Client Profile</button>
+    <button title="Edit Client Record" onclick="document.getElementById('form').hidden=false">Edit</button>
+    <div id="form" role="dialog" aria-label="Client Record" hidden>
+     ${['First Name','Middle Name','Last Name','Suffix'].map(s=>'<label>Client '+s+'<input></label>').join('')}
+     <table>${cells([['Alias','<input value="(One)">'],['Social Security','<input maxlength="3"><input maxlength="2"><input maxlength="4">'],
+      ['Name Data Quality',choices(['Full'])],['SSN Data Quality',choices(['Full'])],['U.S. Military Veteran?',choices(['Yes'])],['Sex',choices(['Female'])]])}</table>
+     <button onclick="document.getElementById('form').hidden=true">Cancel</button><button id="save">Save</button>
+    </div><div id="errorArea"></div>
+    <script>
+     const current=()=>{client.textContent=location.hash.includes('loadClient')?'Client - (1)':'';};
+     window.onhashchange=current; current();
+     save.onclick=()=>{
+      sessionStorage.clicks=Number(sessionStorage.clicks||0)+1;
+      const mode=${JSON.stringify(mode)};
+      if(mode==='saved')form.hidden=true;
+      else errorArea.innerHTML=mode==='characters'
+       ?'<table role="alert"><tr><td><div class="gwt-Label">Enter valid characters for the name and alias. Sensitive details.</div></td></tr></table>'
+       :'<div role="alert">Invalid field: sensitive details</div>';
+     };
+    </script>`}));
+   await page.goto(base+'index.html');
+   const ui=createClientProfileUi({page}),{values}=await ui.inspect(1);
+   let reservations=0,clicks=0;
+   const result=ui.updateSex({clientId:1,expected:values,sex:'Female',normalizeAliasParentheses:true,
+    beforeSave:async()=>{reservations++;},afterSaveClick:()=>{clicks++;}});
+   if(mode==='saved'){
+    const saved=await result;
+    assert.equal(saved.values.search_alias,'One');
+    assert.equal(saved.values.sex,'Female');
+   }else{
+    const code=mode==='characters'?'PROFILE_UI_NAME_ALIAS_CHARACTERS':'PROFILE_UI_VALIDATION';
+    await assert.rejects(result,error=>error.code===code&&!error.message.includes('ensitive'));
+   }
+   assert.equal(reservations,1);
+   assert.equal(clicks,1);
+   assert.equal(await page.evaluate(()=>sessionStorage.clicks),'1');
+   await page.close();
+  }
+ }finally{await browser.close();}
 });

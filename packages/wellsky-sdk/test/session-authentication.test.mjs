@@ -61,3 +61,58 @@ test('original operation and reauthentication failures remain separately inspect
  const f=fixture(),original=Object.assign(Error('Original failure'),{status:500,step:'prepare'});f.fail();
  await assert.rejects(withPageLock(f.page,async()=>{f.page.emit('response',{url:()=>f.page.url(),status:()=>401});throw original;}),e=>e instanceof SessionInterruptedError&&!e.reauthenticated&&e.cause===original&&e.status===500&&e.authenticationStatus===401&&e.step==='prepare'&&e.reauthenticationCause.message==='Authentication unavailable');
 });
+
+test('diagnostics retain only the configured route and classify a reauthentication once',async()=>{
+ const app='https://wscs.wellsky.com/'+testTenant+'/com.bowmansystems.sp5.core.ServicePoint/index.html';
+ const oktaOrigin='https://configured.example',events=[];
+ let address=app+'?token=private#loadClient;clientId=12345';
+ const page=Object.assign(new EventEmitter(),{url:()=>address,locator:()=>({count:async()=>0})});
+ const auth=attachAuthentication(page,async()=>{address=app+'#mainPage;';},undefined,undefined,{
+  oktaOrigin,onSessionDiagnostic:event=>events.push(event),
+ });
+ page.emit('response',{url:()=>address,status:()=>401});
+ await auth.before();
+ assert.deepEqual(events.map(({event,phase,trigger,page,url})=>[event,phase,trigger,page,url]),[
+  ['session-interrupted','preflight','tenant-401','wellsky-client',app+'#loadClient'],
+  ['reauth-started','preflight','tenant-401','wellsky-client',app+'#loadClient'],
+  ['reauth-succeeded','preflight','tenant-401','wellsky-dashboard',app+'#mainPage'],
+ ]);
+ const error=Object.assign(Error('private'),{code:'CLIENT_PAGE_NOT_READY',reason:'wrong-application'});
+ for(const [url,pageLabel,canonical] of [
+  [oktaOrigin+'/oauth2/private/v1/authorize?token=private','okta-authorize',oktaOrigin+'/oauth2/[redacted]/v1/authorize'],
+  [oktaOrigin+'/signin/private','okta-sign-in',oktaOrigin+'/signin/[redacted]'],
+  ['https://private.example/a','other-origin','[redacted]'],
+  [app+'#private','wellsky-application',app+'#[redacted]'],
+  ['about:blank','blank','about:blank'],
+ ]){
+  address=url;
+  await assert.rejects(auth.afterFailure(error),e=>e===error);
+  assert.deepEqual(events.at(-1),{event:'wrong-application',phase:'after-failure',trigger:'none',page:pageLabel,url:canonical});
+ }
+});
+
+test('lifecycle diagnostics are bounded and a rejected observer cannot interrupt the operation',async()=>{
+ const browser=Object.assign(new EventEmitter(),{isConnected:()=>false});
+ const page=Object.assign(new EventEmitter(),{url:()=>'about:blank',context:()=>({browser:()=>browser}),locator:()=>({count:async()=>0})});
+ const observed=[];
+ const auth=attachAuthentication(page,async()=>{},undefined,{tenant:testTenant,moduleBaseUrl:'https://wscs.wellsky.com/'+testTenant+'/'},{
+  onSessionDiagnostic:async e=>{observed.push(e.trigger);throw Error('sink unavailable');},
+ });
+ page.emit('close');
+ browser.emit('disconnected');
+ page.emit('crash');
+ await auth.before();
+ auth.close();
+ assert.deepEqual(observed,['browser-disconnected']);
+ for(const event of ['close','crash','response'])assert.equal(page.listenerCount(event),0);
+ assert.equal(browser.listenerCount('disconnected'),0);
+});
+
+test('a closed page during the expiry check preserves the original failed operation',async()=>{
+ const f=fixture(), failure=Object.assign(Error('The original save was interrupted'),{name:'TargetClosedError'});
+ await assert.rejects(withPageLock(f.page,async()=>{
+  f.page.locator=()=>({count:async()=>{throw Error('Page closed while checking expiry');}});
+  throw failure;
+ }),e=>e===failure);
+ assert.equal(f.count(),0);
+});

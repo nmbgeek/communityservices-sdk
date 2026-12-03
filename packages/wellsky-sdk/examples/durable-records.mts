@@ -2,7 +2,7 @@ import type {WellSkyClient} from '@choiceapps/communityservices-sdk';
 import {
 	createClientCreator, createHouseholds, createCasePlans, createClientProfile,
 	type UiMutationStore, type HouseholdUi, type CasePlanUi, type ClientProfileUi, type ProfileWriteDiagnostic,
-	type ClientCreationInput, type HouseholdMemberInput, type HouseholdMembershipReuseInput, type HouseholdCreateInput,
+	type ClientCreateOptions, type ClientCreationInput, type HouseholdMemberInput, type HouseholdMembershipReuseInput, type HouseholdCreateInput,
 	type NoteValues, type GoalValues, type ActionValues,
 	type ClientWorkflows, type ServiceRecorder, type ServiceRecordInput,
 } from '@choiceapps/communityservices-sdk/browser';
@@ -58,6 +58,11 @@ export function includeHouseholdMembers(records:DurableRecords, input:{
 	key:string;householdId:number;headClientId:number;members:HouseholdMemberInput[];
 }) {
 	return records.households.includeMembers(input);
+}
+
+/** Resume a missing receipt with the same source ID and an independent, complete client search. */
+export function reconcileClientCreation(records:DurableRecords, original:ClientCreationInput, checkMissing:NonNullable<ClientCreateOptions['checkMissing']>) {
+ return records.clients.create(original,{checkMissing});
 }
 
 /** No automatic recovery by name or DOB. Call only after verifying the create receipt externally. */

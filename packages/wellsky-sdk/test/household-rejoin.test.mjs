@@ -106,3 +106,34 @@ test('the original native attempt reconciles Eastern noon and pins the observed 
  await assert.rejects(f.helper.includeMembers(batch),{code:'HOUSEHOLD_MEMBERSHIP_CHANGED'});
  assert.equal(f.calls.length,2);
 });
+
+test('a completed legacy receipt verifies the exact returning member history on same-key and new-key reads',async()=>{
+ const requested='2026-11-30T09:00:00Z',native='2026-11-30T17:00:00Z';
+ const batch={...input,members:input.members.map(m=>({...m,dateJoined:requested}))};
+ const scope=JSON.stringify(['tenant-b','household-management']);
+ for(const scenario of ['verified','attempted','other household','other member','changed history','ordinary addition']){
+  const f=fixture();
+  f.data.nativeJoinTime=native;
+  await f.helper.includeMembers(batch);
+  const [saved]=await f.store.read(scope);
+  delete saved.rejoinedAt;
+  delete saved.memberHistory;
+  if(scenario==='attempted')saved.stage='attempted';
+  if(scenario==='other household')saved.target.householdId=404;
+  if(scenario==='other member')saved.finished=saved.finished.filter(id=>id!==12);
+  if(scenario==='changed history')f.clients[1].dateLeft='2026-09-19T09:00:00Z';
+  if(scenario==='ordinary addition'){
+   // Legacy receipts for first-time members also have finished and a target.
+   saved.target.members=saved.target.members.filter(m=>m.clientId!==12||!m.dateEnded);
+   f.clients.splice(1,1);
+  }
+  await f.store.write(scope,[saved]);
+  if(scenario==='verified'){
+   assert.equal((await f.helper.includeMembers(batch)).outcome,'already-present');
+   assert.equal((await f.helper.includeMembers({...batch,key:'later'})).outcome,'already-present');
+  }else{
+   await assert.rejects(f.helper.includeMembers(batch),{code:'HOUSEHOLD_MEMBERSHIP_CHANGED'});
+  }
+  assert.deepEqual(f.calls,[['rejoin',12],['update',13]]);
+ }
+});

@@ -24,6 +24,7 @@ const snapshot=(row,checkType=true)=>{
  const members=sorted(row.clients.map(m=>({clientId:id(m.clientId),head:m.headofhouseholdStatus,relationship:typeof m.headofhouseholdRelationship==='string'?m.headofhouseholdRelationship:null,dateJoined:serverDate(m.dateJoined),dateEnded:m.dateLeft?serverDate(m.dateLeft):null,isActive:m.isActive})));
  return {householdId:row.householdId,householdType:typeof row.householdType==='string'?row.householdType:null,members};
 };
+export {snapshot as householdSnapshot};
 const model=(row,includeHistory=false)=>{const current=snapshot(row);guard(current.members,includeHistory);return current;};
 const ambiguous=()=>{throw Object.assign(Error('Ambiguous household membership; staff review required'),{code:'HOUSEHOLD_MEMBERSHIP_AMBIGUOUS',nextAction:'staff-review'});};
 
@@ -41,7 +42,10 @@ export function coveredHousehold(row,headClientId,requests,now=new Date().toISOS
  }
  for(const intervals of byClient.values()){
   intervals.sort((a,b)=>a.dateJoined.localeCompare(b.dateJoined));
-  for(let i=1;i<intervals.length;i++)if(!intervals[i-1].dateEnded||intervals[i-1].dateEnded>=intervals[i].dateJoined)ambiguous();
+  for(let i=1;i<intervals.length;i++){
+   const end=intervals[i-1].dateEnded, start=intervals[i].dateJoined;
+   if(!end||end>start||(!activeMembershipsOnly&&end===start))ambiguous();
+  }
  }
  const at=date=>{
   if(household.members.some(m=>m.dateEnded===date))ambiguous();
@@ -148,6 +152,24 @@ export function createHouseholds({api,store,ui,activeMembershipsOnly=false}) {
   if(!equal(current,entry.target))throw Error('Created household detail changed during verification');
   return current;
  };
+ const hasOperation=async key=>{
+  if(!validKey(key))throw Error('Stable household key required');
+  const hashes=[hash(key),hash(['include-members',key])];
+  return store.withLock(scope,async()=>(await loadJournal()).some(entry=>hashes.includes(entry.keyHash)));
+ };
+ const activePeers=async clientId=>{
+  id(clientId);
+  const now=new Date().toISOString(), peers=new Set();
+  for(const row of await list(clientId,false)){
+   if(row.isActive===false)continue;
+   if(row.isActive!==true||row.clients.some(m=>typeof m?.isActive!=='boolean'))throw Error('Incomplete household membership status');
+   const current=row.clients.filter(m=>m.isActive===true&&!m.dateLeft&&serverDate(m.dateJoined)<=now);
+   if(current.some(m=>m.clientId===clientId)){
+    for(const peer of current)if(peer.clientId!==clientId)peers.add(id(peer.clientId));
+   }
+  }
+  return [...peers];
+ };
  const run=async(kind,input,options={})=>{
   fields(options,['reuseContainingHousehold','createSeparateHousehold']);
   const {reuseContainingHousehold,createSeparateHousehold=false}=options;
@@ -188,7 +210,11 @@ export function createHouseholds({api,store,ui,activeMembershipsOnly=false}) {
   return store.withLock(scope,async()=>{
    const entries=await loadJournal();
    if(entries.some(e=>e.keyHash===hash(['include-members',input.key])))throw Error('Household key conflicts with membership inclusion');
-   let entry=entries.find(e=>e.keyHash===keyHash);if(entries.filter(e=>e.keyHash===keyHash).length>1||entry&&entry.intentHash!==intentHash)throw Error('Household key conflicts with earlier intent');
+   let entry=entries.find(e=>e.keyHash===keyHash);
+   // A caller may enable containing-household reuse after journaling a plain create.
+   const {reuseContainingHousehold:reuse,...originalCreate}=intent;
+   const earlierCreate=kind==='create'&&reuse===true&&entry?.intentHash===hash(originalCreate);
+   if(entries.filter(e=>e.keyHash===keyHash).length>1||entry&&!earlierCreate&&entry.intentHash!==intentHash)throw Error('Household key conflicts with earlier intent');
    if(entry?.stage==='not-applied')throw Error('Household create was resolved as not applied; use a new key for an authorized new create');
    for(const other of entries.filter(other=>other.keyHash!==keyHash&&unresolved(other))){
     const otherHead=journalHead(other);
@@ -198,16 +224,28 @@ export function createHouseholds({api,store,ui,activeMembershipsOnly=false}) {
      throw Error('Another household write is unresolved for this household or head');
     }
    }
-   const persist=async stage=>{entry={...entry,version:1,keyHash,intentHash,stage,headClientId:input.headClientId};const i=entries.findIndex(e=>e.keyHash===keyHash);if(i<0)entries.push(entry);else entries[i]=entry;await store.write(scope,structuredClone(entries));};
+   const persist=async stage=>{entry={...entry,version:1,keyHash,intentHash:entry?.intentHash??intentHash,stage,headClientId:input.headClientId};const i=entries.findIndex(e=>e.keyHash===keyHash);if(i<0)entries.push(entry);else entries[i]=entry;await store.write(scope,structuredClone(entries));};
+   // An active-roster caller can resume its earlier selection after Household tab labels change.
+   if(activeMembershipsOnly&&reuse===true&&(entry?.selected||entry?.reused)){
+    const rows=toItems(await api.households.get({path:{householdId:entry.householdId}}));
+    if(rows.length!==1||rows[0]?.householdId!==entry.householdId)ambiguous();
+    const verified=coveredHousehold(rows[0],input.headClientId,intent.members,undefined,{matchRelationships:false,activeMembershipsOnly});
+    if(!verified)ambiguous();
+    const wasVerified=entry.stage==='verified';
+    await persist('verified');
+    return {key:input.key,outcome:wasVerified?'already-present':'verified',household:verified.household};
+   }
    let listed;
-   if(reuseContainingHousehold&&(!entry||entry.selected||entry.stage==='planned')){
+   if(!earlierCreate&&reuseContainingHousehold&&(!entry||entry.selected||entry.stage==='planned')){
     listed=await list(input.headClientId,!entry);
     const candidates=listed.filter(h=>h.isActive!==false&&(membershipOnly||h.householdType===intent.householdType)&&
-      intent.members.every(m=>h.clients.some(c=>c.clientId===m.clientId)));
+      intent.members.every(m=>h.clients.some(c=>c.clientId===m.clientId&&(!activeMembershipsOnly||c.isActive!==false))));
     const now=new Date().toISOString();
     const covered=candidates.map(h=>coveredHousehold(h,intent.headClientId,intent.members,now,{excludeDifferentHead:true,matchRelationships:!membershipOnly,activeMembershipsOnly})).filter(Boolean);
-    if(covered.length>1||!membershipOnly&&!covered.length&&candidates.length)ambiguous();
-    const selected=covered[0];
+    const exact=covered.filter(({household})=>household.members.filter(m=>m.dateJoined<=now&&(!m.dateEnded||m.dateEnded>now)).length===intent.members.length);
+    const eligible=exact.length?exact:covered;
+    if(eligible.length>1||!membershipOnly&&!eligible.length&&candidates.length)ambiguous();
+    const selected=eligible[0];
     if(entry?.selected&&selected?.household.householdId!==entry.householdId||entry&&!entry.selected&&selected)ambiguous();
     if(selected){
      const wasVerified=entry?.stage==='verified';
@@ -216,7 +254,7 @@ export function createHouseholds({api,store,ui,activeMembershipsOnly=false}) {
      if(!entry){entry={householdId:selected.household.householdId,selected:true,coverageHash};await persist('planned');}
      const fresh=toItems(await api.households.get({path:{householdId:entry.householdId}}));
      if(fresh.length!==1||fresh[0]?.householdId!==entry.householdId||!membershipOnly&&fresh[0].householdType!==intent.householdType)ambiguous();
-     const verified=coveredHousehold(fresh[0],intent.headClientId,intent.members,undefined,{matchRelationships:!membershipOnly,activeMembershipsOnly});
+     const verified=coveredHousehold(fresh[0],intent.headClientId,intent.members,now,{matchRelationships:!membershipOnly,activeMembershipsOnly});
      if(!verified||hash(verified.coverage)!==coverageHash)ambiguous();
      await persist('verified');return {key:input.key,outcome:wasVerified?'already-present':'verified',household:verified.household};
     }
@@ -330,5 +368,5 @@ export function createHouseholds({api,store,ui,activeMembershipsOnly=false}) {
   const result=await run('addMembers',{...input,members:requested});
   return {...result,added:result.outcome==='already-present'?0:requested.length};
  };
- return {read:householdId=>read(householdId,true),includeMembers,resolveCreateNotApplied,create:(input,options)=>run('create',input,options),addMembers:input=>run('addMembers',input),endMembers:input=>run('endMembers',input),updateRelationships:input=>run('updateRelationships',input)};
+ return {read:householdId=>read(householdId,true),hasOperation,activePeers,includeMembers,resolveCreateNotApplied,create:(input,options)=>run('create',input,options),addMembers:input=>run('addMembers',input),endMembers:input=>run('endMembers',input),updateRelationships:input=>run('updateRelationships',input)};
 }

@@ -175,8 +175,10 @@ export interface EnrollmentWorkflow {
   invalidateMetadata(input:Omit<EnrollmentDiscoveryInput,'clientId'>):Promise<void>;
   discover(input:EnrollmentDiscoveryInput):Promise<EnrollmentWorkflowDiscovery>;
   discoverExit(input:EnrollmentDiscoveryInput):Promise<ExitWorkflowDiscovery>;
-  createEnrollment(input:EnrollmentWorkflowInput):Promise<EnrollmentWorkflowResult>;
-  createInterim(input:InterimWorkflowInput):Promise<InterimWorkflowResult>;
+  /** Legacy standalone journals can attest to the original standard answer POST returning HTTP 401. */
+  createEnrollment(input:EnrollmentWorkflowInput,options?:{priorStandardAnswersUnauthorized?:boolean}):Promise<EnrollmentWorkflowResult>;
+  /** Replan only an unsubmitted standalone review. Optional new group fields must reproduce the original schema when removed. */
+  createInterim(input:InterimWorkflowInput,options?:{recoverUnsubmitted?:boolean;addedSubassessments?:readonly string[]}):Promise<InterimWorkflowResult>;
   /** Standalone participant only. Linked household participants use exitHousehold. */
   exitEnrollment(input:ExitEnrollmentInput):Promise<ExitEnrollmentResult>;
   /** Patch an open entry at its original timestamp, before any review or exit. */

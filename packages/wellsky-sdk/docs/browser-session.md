@@ -136,6 +136,19 @@ If requested membership or a review already exists, the GWT helper records a ver
 
 ## Reauthentication and interrupted writes
 
+Pass `onSessionDiagnostic(event)` to `openUiSession` or `openEnrollmentSession` to observe a managed session. The callback receives `event`, `phase`, `trigger`, `page`, and `url`. A tenant 401 during preflight emits `session-interrupted`, then `reauth-started`, followed by `reauth-succeeded` or `reauth-failed`. Browser disconnection, unexpected page closure, and page crashes produce a lifecycle event. Normal teardown is silent.
+
+The SDK constructs the diagnostic URL from the configured origins and known routes. Client IDs, query parameters, arbitrary fragments, and unrecognized origins are omitted or redacted. An observer failure does not affect the operation.
+
+```js
+const session = await openEnrollmentSession({
+  ...loginOptions, store,
+  onSessionDiagnostic({event, phase, trigger, page, url}) {
+    logger.info({event, phase, trigger, page, url});
+  },
+});
+```
+
 Sessions returned by the headless helpers retain the same `page` and `context` across reauthentication. Enrollment helpers, service UI, program discovery, attachments and exit helpers built from that managed page check authentication under the shared page lock before each browser operation. A visible login form or an HTTP 401 from the configured tenant triggers reauthentication using the same credentials and recovery journal. WellSky can also return HTTP 500 while leaving an expired dashboard visible. After an unclassified operation failure, the helper opens a separate read-only page to check authentication; it reconnects only if that page shows the login form. An inconclusive probe leaves the original error intact. Authentication failures block further automatic attempts until explicitly resolved.
 
 ```js

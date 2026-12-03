@@ -1,11 +1,14 @@
 import type {Page} from 'playwright-core';
 import {createExitDeletion, createExitDeletionUi, createFileGwtMutationStore, type ExitDeletionInput, type ExitDeletionTarget, type ExitDeletionPreview} from '@choiceapps/communityservices-sdk/browser';
 
-export function previewEnrollmentExit(page: Page, journalDirectory: string, target: ExitDeletionTarget) {
+/** Set calendarDate when staff confirm the exit day shown in WellSky. */
+export function previewEnrollmentExit(
+  page: Page, journalDirectory: string, target: ExitDeletionTarget, options?: {calendarDate?: boolean},
+) {
   return createExitDeletion({
     ui: createExitDeletionUi({page}),
     store: createFileGwtMutationStore(journalDirectory),
-  }).previewExit(target);
+  }).previewExit(target, options);
 }
 
 /** Pass the preview that staff confirmed for this target. */

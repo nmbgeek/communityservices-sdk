@@ -23,7 +23,7 @@ export async function verifyInstalledConsumer(temporary,expectedVersion){
   execFileSync(process.execPath,[join(temporary,'check-examples.mjs')],{cwd:temporary,stdio:'inherit'});
   // Resolve the installed public entry point, including its private authentication
   // hooks for fault injection, without source fallbacks or import rewriting.
-  const regressionFiles=['client-profile.test.mjs','race-workflow.test.mjs','race-ethnicity.test.mjs','mobile-preflight.test.mjs','enrollment-deletion.test.mjs','exit-deletion.test.mjs','tenant-connections.test.mjs','attachment-retry.test.mjs','client-creation.test.mjs','session-authentication.test.mjs','needs.test.mjs','gwt-mapped.test.mjs','shelters.test.mjs','shelter-inventory.test.mjs','current-living-situation.test.mjs','coordinated-entry-event.test.mjs','enrollment-workflow.test.mjs','household-enrollment-workflow.test.mjs','households.test.mjs','date-of-birth.test.mjs','review-regressions.test.mjs'];
+  const regressionFiles=['client-profile.test.mjs','race-workflow.test.mjs','race-ethnicity.test.mjs','mobile-preflight.test.mjs','enrollment-deletion.test.mjs','exit-deletion.test.mjs','tenant-connections.test.mjs','attachment-retry.test.mjs','client-creation.test.mjs','session-authentication.test.mjs','needs.test.mjs','gwt-mapped.test.mjs','shelters.test.mjs','shelter-inventory.test.mjs','current-living-situation.test.mjs','coordinated-entry-event.test.mjs','enrollment-workflow.test.mjs','household-enrollment-workflow.test.mjs','households.test.mjs','household-rejoin.test.mjs','date-of-birth.test.mjs','review-regressions.test.mjs'];
   cpSync(join('test','race-fixture.mjs'),join(temporary,'race-fixture.mjs'));
   cpSync('test/fixtures/v0.13-historical-entry.json',join(temporary,'fixtures','v0.13-historical-entry.json'));
   for(const file of regressionFiles)cpSync(join('test',file),join(temporary,file));
@@ -34,12 +34,12 @@ import { createRequire } from 'node:module';
 import { WellSkyClient as Root } from '@choiceapps/communityservices-sdk';
 import { WellSkyClient as V2 } from '@choiceapps/communityservices-sdk/v2';
 import { WellSkyClient as V3 } from '@choiceapps/communityservices-sdk/v3';
-import { openEnrollmentSession, createClientWorkflows, createServiceUi, createServiceRecorder, createProgramDiscovery, createEnrollmentWorkflow, getSsvfServiceRules, createClientProfile, createClientProfileUi, createDateOfBirth, createDateOfBirthUi, createHouseholds, createHouseholdUi, createClientCreator, createCasePlans, createCasePlanUi, createNeedUi, createNeedRecorder } from '@choiceapps/communityservices-sdk/browser';
+import { openEnrollmentSession, createClientWorkflows, createServiceUi, createServiceRecorder, createProgramDiscovery, createEnrollmentWorkflow, getSsvfServiceRules, createClientProfile, createClientProfileUi, createDateOfBirth, createDateOfBirthUi, createHouseholds, createHouseholdUi, createClientCreator, normalizeProfileAlias, validProfileNameCorrection, createCasePlans, createCasePlanUi, createNeedUi, createNeedRecorder } from '@choiceapps/communityservices-sdk/browser';
 import { readProgramCatalog } from '@choiceapps/communityservices-sdk';
 assert.equal(typeof openEnrollmentSession, 'function');
 assert.equal(typeof createClientWorkflows, 'function');
 assert.equal(getSsvfServiceRules().serviceTypes.length, 10);
-for (const helper of [createServiceUi, createServiceRecorder, createProgramDiscovery, createEnrollmentWorkflow, readProgramCatalog, createClientProfile, createClientProfileUi, createDateOfBirth, createDateOfBirthUi, createHouseholds, createHouseholdUi, createClientCreator, createCasePlans, createCasePlanUi, createNeedUi, createNeedRecorder]) assert.equal(typeof helper, 'function');
+for (const helper of [createServiceUi, createServiceRecorder, createProgramDiscovery, createEnrollmentWorkflow, readProgramCatalog, createClientProfile, createClientProfileUi, createDateOfBirth, createDateOfBirthUi, createHouseholds, createHouseholdUi, createClientCreator, normalizeProfileAlias, validProfileNameCorrection, createCasePlans, createCasePlanUi, createNeedUi, createNeedRecorder]) assert.equal(typeof helper, 'function');
 const require = createRequire(import.meta.url);
 for (const [Client, version] of [[Root, '3.0'], [V2, '2.0'], [V3, '3.0'], [require('@choiceapps/communityservices-sdk').WellSkyClient, '3.0'], [require('@choiceapps/communityservices-sdk/v2').WellSkyClient, '2.0'], [require('@choiceapps/communityservices-sdk/v3').WellSkyClient, '3.0']]) {
   const client = new Client({ tenant: 'synthetic', auth: { kind: 'token', token: 'example' }, fetch: async (url, init) => {
