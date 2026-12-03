@@ -80,7 +80,7 @@ Reproduced on November 2, 2026 in a sandbox tenant with synthetic clients:
 - **Mobile row writes drop yes/no and provider answers too.** In new Coordinated Entry Event rows, a yes/no result and a provider location were missing after a successful mobile write, while the standard endpoint saved both. `encodeNewSubassessmentRow` refuses answered provider children for mobile and omits unanswered ones. See [Coordinated Entry Events](coordinated-entry-events.md).
 - **The mobile date correction does not apply to standard writes.** A standard create sent the uncorrected instant and stored it unchanged.
 
-The enrollment workflow writes yes/no answers through the mobile batch by default. That keeps their stage pending because the saved values never verify. Construct it with `yesNoWrites: 'standard'` and a `writeLabel` resolver to send them through `assessments.create` instead; see [the enrollment workflow](enrollments.md#yesno-answers). It never treats an empty yes/no answer as `No`, skips a requested field, or switches endpoints for a stage that was already attempted. For a minimal reproduction, [enable private error diagnostics](troubleshooting.md#inspect-an-upstream-error-privately) and retain the question's current metadata.
+New enrollment workflows send scalar answers, including yes/no values, and new subassessment rows through the standard assessment endpoint. Provide verified lookup labels or a configured enrollment session with a picklist reader. The SDK verifies stored answers at their effective time and resumes existing journals through the routes they recorded. See [enrollment answers](enrollments.md#yesno-answers).
 
 ## Shared questions across assessment instruments
 
@@ -171,6 +171,10 @@ Intervals are inclusive: **start <= enrollment <= end**, with null/empty ends op
 
 Results contain detached copies of the original records and dates, plus `source: 'current-assessment'`. The helper never writes, changes stored dates, verifies HUD badges, merges overlapping records, or changes the raw complete-enrollment response. It returns the currently accessible record versions filtered by dates, not an audit-history reconstruction: later edits and access restrictions can affect what the assessment API exposes. No tenant-specific assessment code or expected type count is built in.
 
+## Check an enrollment answer's provider visibility
+
+In the WellSky UI, open the same client, Entry, assessment, and effective date first as the writing provider and then under the intended provider's restricted account. Check the value of the specific question or row in each session. Record the provider context and whether each account could see that value. A successful REST read under the writing account establishes persistence only. Mobile answers can remain visible exclusively to the writing provider even when the provider's settings allow sharing.
+
 ## End-date an existing subassessment
 
 ```ts
@@ -202,6 +206,21 @@ Resolve the read visibility or duplicate-match problem before trying again. Do n
 On November 2, 2026, sandbox mobile updates that sent only the end-date cell kept the row's other answers, including provider-valued locations and yes/no answers that mobile cannot write itself, so rows with provider questions, such as Coordinated Entry Events, can be end-dated. Earlier versions resent every cell and refused those rows.
 
 An October 22, 2026 sandbox probe confirmed that an existing recordset could be end-dated in place and retained the same ID. Application policy decides when historical records should end or be replaced; the SDK verifies the requested operation.
+
+### Replace a row when provider visibility matters
+
+In WellSky, Mobile Assessment answer writes can lock visibility to the writing provider even when that provider's settings allow sharing. Use the standard assessment or enrollment endpoint to save answers. In this replacement workflow, the mobile call only deactivates the original row by ID.
+
+When a replacement needs the visibility of a standard assessment or enrollment answer, **create it through that standard endpoint and use mobile only to deactivate the original**. Choose the standard route and provider context that normally gives staff the intended access. The replacement gets a new `recordset_id`. If you need to keep the original ID and its history, use the in-place end-date procedure above.
+
+1. Read the original row and its neighbors with `client.assessments.get`. Record the client, assessment, parent question, original row ID, existing row IDs and stored answers. Confirm that the original is also identifiable in the mobile read. Save this evidence before submitting the replacement so you can identify a row created before an interruption.
+2. Append one complete replacement with the original start date, the intended end date and all other answers. For a standalone assessment, use `client.assessments.create` at the intended effective time. For an existing Entry, use `client.enrollments.updateEntryAssessment` with its `enrollment_id`. Encode a new row with `encodeNewSubassessmentRow` and the standard endpoint's lookup labels. Supply the assessment's required answers, preserving their values. Reserve `createEntryAssessment` for opening an enrollment. Repeating it in training opened a second enrollment.
+3. Read the assessment again. Identify exactly one new row ID, compare its dates and every other answer, and confirm the original and neighboring rows still match the first read. For an Entry, also read the enrollment assessment. Verify the replacement is visible under the intended provider before deactivating the original. A read under the writing account cannot establish what another provider sees.
+4. Save the verified replacement ID and confirm that the original row still appears exactly once under the expected parent question in the mobile read. In a separate `client.assessmentsMobile.addAnswer` call for the same client, assessment and parent question, send only the original row for deactivation. Its entry in `subAssessmentQuestionAnswers` is `{ recordset_id: originalId, isDeleted: true, subAssessments: [] }`. Deactivation removes the original from assessment reads, including historical Entry reads. Reread the same standard assessment context and, for an Entry, the enrollment assessment. Verify that the original is absent, the replacement is intact, and the neighboring rows are unchanged.
+
+The two writes can succeed independently. If a response is lost or the outcome is uncertain, reconcile against the saved baseline before continuing. If exactly one new row matches the intended replacement and passes the checks above, reuse its ID. If a successful read verifies that the original is absent and the replacement and neighbors are intact, the operation is complete. An empty read, a missing replacement, or a still-visible original does not prove the attempted write failed. Keep the operation pending until you can establish its outcome. Repeat a write only if you have independent evidence that the attempt did not commit.
+
+On December 2, 2026, training tests covered disability, monthly income and non-cash benefits. Standalone assessment CREATE and enrollment Entry UPDATE each appended a dated row and left the original open. After standalone CREATE followed by mobile deactivation, standard reads showed the replacement and neighboring rows. The original ID disappeared even from the read dated before deactivation. These checks verified the stored rows under the writing account. Cross-provider sharing and reporting were outside the test.
 
 ## Current Living Situation history
 

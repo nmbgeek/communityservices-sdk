@@ -183,7 +183,7 @@ export function createPlaywrightGwtSession({page,tenant,moduleBaseUrl}) {
     const data={source:'gwt-rpc',tenant,sessionId,...target,projectStartDate:entry.projectStartDate,providerId:entry.providerId,enrollmentType:entry.enrollmentType,groupId:entry.groupId,grouped:entry.groupId!==null,householdId:entry.householdId,householdClientIds,members,exits,reviews};
     return {...data,revision:digest(model+JSON.stringify({...data,sessionId:undefined}))};
   };
-  const chooseMembers=async(desired,implicitClientId,dialogButton)=>{
+  const chooseMembers=async(desired,implicitClientId,dialogButton,householdId)=>{
     const surface=control(page,dialogButton).locator('xpath=ancestor::*[@role="dialog"][1]');
     if(await surface.count()!==1)throw Error('Active household dialog unavailable');
     const boxes=surface.locator('[id^="HouseholdsCheckboxTree.householdCheckbox."]:visible input');
@@ -192,6 +192,36 @@ export function createPlaywrightGwtSession({page,tenant,moduleBaseUrl}) {
     if(await boxes.count()===0&&implicitClientId!==undefined){
       if(desired.length!==1||desired[0]!==implicitClientId||!(await page.locator('body').innerText()).includes(`Add Interim Review - (${implicitClientId})`))throw Error('Implicit review client mismatch');
       return true;
+    }
+    if(householdId!==undefined){
+      const prefix='HouseholdsCheckboxTree.householdCheckbox.household-'+id(householdId)+'.client-';
+      const householdBoxes=surface.locator('[id^="HouseholdsCheckboxTree.householdCheckbox.household-"]:visible input');
+      // The first tree lists every historical household. Selecting the same client in two
+      // groups is rejected by WellSky. Disabled copies of an included head can be checked.
+      if(await householdBoxes.count()){
+        // WellSky can preselect other people or another household's copy of the same client.
+        // Clear editable extras before selecting the requested clients and checking the final tree.
+        for(let i=0;i<await boxes.count();i++){
+          const box=boxes.nth(i);
+          if(!await box.isChecked()||!await box.isEnabled())continue;
+          const path=await box.evaluate(e=>e.parentElement.id);
+          if(!path.startsWith(prefix)||!desired.includes(Number(path.slice(prefix.length))))await box.uncheck();
+        }
+        for(const clientId of desired){
+          const box=surface.locator('[id="'+prefix+id(clientId)+'"]:visible input');
+          if(await box.count()!==1)throw Error('Requested member missing from selected household');
+          if(!await box.isChecked())await box.check();
+        }
+        const checked=await boxes.evaluateAll(es=>es.filter(e=>e.checked).map(e=>({path:e.parentElement.id,disabled:e.disabled})));
+        const selected=new Set();
+        for(const {path,disabled} of checked){
+          const clientId=Number(path.match(/\.client-(\d+)$/)?.[1]);
+          if(!desired.includes(clientId)||(!disabled&&!path.startsWith(prefix)))throw Error('Unexpected included household member');
+          selected.add(clientId);
+        }
+        if(selected.size!==desired.length)throw Error('Household selection incomplete');
+        return false;
+      }
     }
     for(let i=0;i<await boxes.count();i++){
       const box=boxes.nth(i),clientId=await box.evaluate(e=>Number(e.parentElement.id.match(/\.client-(\d+)$/)?.[1]));
@@ -205,19 +235,19 @@ export function createPlaywrightGwtSession({page,tenant,moduleBaseUrl}) {
   const dateFields=async label=>{
     const fields={};for(const part of ['Month','Day','Year','Hour','Minute','Second','AM/PM'])fields[part]=await page.getByLabel(`${label} ${part}`,{exact:true}).inputValue();return fields;
   };
-  const prepare=async(intent,snapshot)=>{
+  const prepare=async(intent,snapshot,householdId)=>{
     checkGeneration();if(snapshot.sessionId!==sessionId)throw Error('Session mismatch');pending=undefined;
     await openTarget(intent);const entryFields=await dateFields('Project Start Date');
     let save,singleClientReview=false;
     if(intent.kind==='add-household-members'){
       await page.getByText('Include Additional Household Members',{exact:true}).click();await control(page,'AddAdditionalHouseholdMembersPopup.saveBtn').waitFor();await ready();
-      await chooseMembers([...new Set([...snapshot.members.map(m=>m.clientId),...intent.memberClientIds])],undefined,'AddAdditionalHouseholdMembersPopup.saveBtn');
+      await chooseMembers([...new Set([...snapshot.members.map(m=>m.clientId),...intent.memberClientIds])],undefined,'AddAdditionalHouseholdMembersPopup.saveBtn',householdId);
       await control(page,'AddAdditionalHouseholdMembersPopup.saveBtn').click();
       // Continue starts a second asynchronous household-tree render. A visible Save button is insufficient.
-      await page.getByRole('checkbox',{name:new RegExp(`^\\(${intent.memberClientIds[0]}\\)`)}).waitFor();await ready();
+      await page.getByRole('checkbox',{name:new RegExp(`^\\(${intent.memberClientIds[0]}\\)`)}).first().waitFor();await ready();
       // Existing members remain linked when unchecked here; these boxes choose
       // whose entry data is updated. Never copy the anchor date to other members.
-      await chooseMembers([...new Set([intent.clientId,...intent.memberClientIds])],undefined,'EntryDataPopup.saveAndContinue-button');
+      await chooseMembers([...new Set([intent.clientId,...intent.memberClientIds])],undefined,'EntryDataPopup.saveAndContinue-button',householdId);
       if(JSON.stringify(entryFields)!==JSON.stringify(await dateFields('Project Start Date')))throw Error('Entry date changed');
       save=control(page,'EntryDataPopup.saveAndContinue-button');
     }else{

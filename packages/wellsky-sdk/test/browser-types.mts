@@ -71,7 +71,7 @@ for (const status of [
 }
 const individualExit:Promise<import('@choiceapps/communityservices-sdk/browser').ExitEnrollmentResult>=enrollmentWorkflow.exitEnrollment({key:'exit',enrollmentKey:'entry',clientId:1,exitDate:'2026-11-10T16:00:00Z',destination:'Rental by client',reasonForLeaving:'Completed program',assessment:{}});
 void individualExit;
-void enrollmentWorkflow.correctEntry({key:'correction',enrollmentKey:'entry',clientId:1,answers:{SCORE:{value:12}},clear:['OLD_PATH'],subassessments:[{key:'original-row',parentField:'ROWS',answers:{TYPE:{option:{code:'NEW'}}},clear:['DETAILS']}]});
+void enrollmentWorkflow.correctEntry({key:'correction',enrollmentKey:'entry',clientId:1,answers:{SCORE:{value:12}},clear:['OLD_PATH'],rowWriteMode:'mobile-in-place',subassessments:[{key:'original-row',parentField:'ROWS',answers:{TYPE:{option:{code:'NEW'}}},clear:['DETAILS']}]});
 void enrollmentWorkflow.resolveEntryCorrection({key:'correction',enrollmentKey:'entry',clientId:1,evidenceReference:'independent-review',confirmNotApplied:async evidence=>{const matches:true=evidence.matchesBefore;void matches;return false;}});
 // @ts-expect-error A state match alone is not independent confirmation of non-application.
 void enrollmentWorkflow.resolveEntryCorrection({key:'correction',enrollmentKey:'entry',clientId:1,evidenceReference:'review'});

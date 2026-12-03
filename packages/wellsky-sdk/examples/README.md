@@ -6,6 +6,7 @@ Every file here ships with the package and imports the public `@choiceapps/commu
 
 | File | Purpose | Execution |
 | --- | --- | --- |
+| [business-objects.mts](business-objects.mts) | List delivered reports and download a batch by title | Authenticated browser session and BI Inbox deliveries required |
 | [shelter-inventory.mts](shelter-inventory.mts) | Discover unit lists and report beds, occupants, holds, overflow, and known or unknown vacancies | Exported functions; caller supplies a dedicated authenticated application page; each list is a separate snapshot |
 | [shelters.mts](shelters.mts) | Shelter mode discovery, household check-in/checkout, durable source keys | Exported functions; caller supplies beds, dates, assessment preparation, UI, and store; exercised against installed package |
 | [quickstart.mjs](quickstart.mjs) | Read a synthetic client through the real SDK transport | Run directly; no network or credentials |

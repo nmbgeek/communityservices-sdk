@@ -113,6 +113,14 @@ const reused = await households.create({
 
 This mode ignores Household Type and Household tab relationship labels. It requires one household with the requested head and members covered by unambiguous intervals at their supplied dates and at selection. The helper rereads the selected household and records the choice in the journal. It leaves the Household tab untouched. `HOUSEHOLD_REUSE_NOT_FOUND› means no household met the selection criteria. Multiple eligible households or ambiguous membership data raise `HOUSEHOLD_MEMBERSHIP_AMBIGUOUS›.
 
+### Rejoin a former household member
+
+Use `households.includeMembers({key, householdId, headClientId, members})` to add returning and first-time members together. Each member supplies `clientId`, `relationship`, and a timezone-qualified `dateJoined`. Use the same key, member IDs, dates, and relationships on retry. The result includes the verified household snapshot and the number of writes verified from this call.
+
+For a returning member, the browser opens **Manage Household → Previous Household Members → Re-join Household**. It selects the client under the intended household, verifies the date and non-head relationship, journals the attempted save, and checks the result through REST. The native form takes a calendar date. Training REST reads have returned both 12:00 UTC and 17:00 UTC for a native rejoin on the selected date. The SDK verifies the calendar date, the new open period, and the complete prior roster, then journals the exact timestamp. Use the same durable store for membership and enrollment so a CE Entry earlier that day can use the verified period. A first-time REST addition still uses its exact join instant.
+
+First-time members use a standard household update containing just the new member. Training showed that including an ended period and a new period for the same client in a REST update can overwrite history. The helper verifies every prior membership and the single new open period before continuing the batch. If a save response is lost, retry with the same key to reconcile the readback. A deleted membership without an eligible ended period requires review in Manage Household.
+
 ### Create a separate household
 
 When staff authorize a separate roster, call `households.create(input, {createSeparateHousehold: true})› with its own stable source key and just the relevant members. A new household can have the same members as an existing household. Supply the Household Type, the head's `Self› label, and the other Household tab labels required for creation. Enter the enrollment assessment answers separately. Without this option, default creation can reuse an exact pre-existing roster.

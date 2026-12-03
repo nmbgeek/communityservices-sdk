@@ -1,4 +1,4 @@
-import type {WellSkyClient, PicklistSelector} from '@choiceapps/communityservices-sdk';
+import type {WellSkyClient, PicklistSelector, EncodingOptions} from '@choiceapps/communityservices-sdk';
 import {createCurrentLivingSituationRecorder, type CurrentLivingSituationFields, type EnrollmentReader, type UiMutationStore} from '@choiceapps/communityservices-sdk/browser';
 
 /** Both outreach and night-by-night shelter callers supply actual contact events. */
@@ -10,8 +10,9 @@ export async function recordMeaningfulContacts(
     contacts: readonly {eventKey: string; informationDate: string; livingSituation: PicklistSelector; recordingProgramOption?: PicklistSelector}[],
     /** Required for household enrollments, whose REST enrollment reads fail; from openEnrollmentSession. */
     enrollmentSession?: EnrollmentReader,
+    writeLabel?: NonNullable<EncodingOptions['writeLabel']>,
 ) {
-    const recorder = createCurrentLivingSituationRecorder({api, store, fields, ...(enrollmentSession ? {enrollmentSession} : {})});
+    const recorder = createCurrentLivingSituationRecorder({api, store, fields, ...(writeLabel ? {writeLabel} : {}), ...(enrollmentSession ? {enrollmentSession} : {})});
     const receipts = [];
     for (const contact of contacts) {
         receipts.push(await recorder.record({

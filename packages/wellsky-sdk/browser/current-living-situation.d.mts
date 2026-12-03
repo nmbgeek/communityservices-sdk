@@ -1,4 +1,4 @@
-import type {Answers, AnswerValue, WellSkyClient} from '../dist/esm/index.js';
+import type {Answers, AnswerValue, EncodingOptions, WellSkyClient} from '../dist/esm/index.js';
 import type {EnrollmentReader, UiMutationStore} from './index.mjs';
 /** Exact virtual fields from the target program's client-scoped metadata. No guessed codes. */
 export interface CurrentLivingSituationFields {
@@ -44,4 +44,8 @@ export function createCurrentLivingSituationRecorder(options: {
     /** Read the enrollment through this GWT reader instead of REST, which fails for grouped
      * (household) enrollments. Use the reader `openEnrollmentSession` returns. */
     enrollmentSession?: EnrollmentReader;
+    /** Standard assessment writes are the default. Explicit false selects the legacy mobile writer. */
+    standardWrites?: boolean;
+    /** Exact tenant labels. Otherwise resolve from a supplied catalog reader or dated readback. */
+    writeLabel?: EncodingOptions['writeLabel'];
 }): CurrentLivingSituationRecorder;

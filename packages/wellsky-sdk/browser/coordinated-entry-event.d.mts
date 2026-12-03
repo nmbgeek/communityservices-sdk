@@ -62,7 +62,7 @@ export interface CoordinatedEntryResultReceipt {
 export interface CoordinatedEntryEventRecorder {
     record(input: CoordinatedEntryEventInput): Promise<CoordinatedEntryEventResult>;
     /** Adds a referral result and date to a recorded ES, TH, Joint TH-RRH, RRH, PSH or Other PH
-     * referral. Updates only those cells through the mobile endpoint; journaled and never resent. */
+     * referral. The standard route returns the replacement recordset ID after deactivation. */
     recordResult(input: CoordinatedEntryResultInput): Promise<CoordinatedEntryResultReceipt>;
 }
 export class CoordinatedEntryEventConflictError extends Error {
@@ -75,6 +75,10 @@ export function createCoordinatedEntryEventRecorder(options: {
     api: WellSkyClient; store: UiMutationStore; fields: CoordinatedEntryEventFields;
     /** Tenant-verified labels for lookup answers, including the Event. */
     writeLabel: NonNullable<EncodingOptions['writeLabel']>;
+    /** Standard replaces a verified event and deactivates the old row. Mobile explicitly selects the legacy in-place result write. */
+    resultWrites?: 'standard' | 'mobile';
+    /** Read the replacement using the intended provider's access and return true only if its answers are visible. */
+    verifyReplacementVisibility?: (target: {clientId: number; assessmentCode: string; originalRecordsetId: number; replacementRecordsetId: number}) => Promise<boolean>;
     /** Read the enrollment through this GWT reader instead of REST, which fails for grouped
      * (household) enrollments. Use the reader `openEnrollmentSession` returns. */
     enrollmentSession?: EnrollmentReader;

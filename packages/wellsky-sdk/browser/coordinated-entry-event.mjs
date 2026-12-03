@@ -1,4 +1,4 @@
-import {encodeAnswers, resolvePicklistOption, semanticHash} from '../dist/esm/index.js';
+import {encodeAnswers, resolvePicklistOption, semanticHash, toItems} from '../dist/esm/index.js';
 import {createRowRecorder, rowHelpers, checkJournal, object, positive, nonempty} from './subassessment-row-recorder.mjs';
 
 const fail = reason => { throw new CoordinatedEntryEventConflictError(reason); };
@@ -83,11 +83,90 @@ function compile(definition, fields, input, entryDate, tenant, writeLabel) {
     return {parent, sent, stored};
 }
 
+// A standard write appends the replacement. Persist each attempt before sending it.
+// The original is deactivated only after a fresh read under the intended provider.
+async function replaceResult({api, input, fields, parent, index, writeLabel, verifyReplacementVisibility, entry, intentHash, cells, read, rows, persistJournal}) {
+    const path = {clientId: input.clientId, assessmentCode: input.assessmentCode};
+    const request = {path, query: {dateEffective: input.resultDate}};
+    let resumed = Boolean(entry.update);
+    if (!entry.update) {
+        const original = rows.find(row => row.id === entry.recordsetId);
+        const replacementCells = [];
+        for (const [field, cell] of Object.entries(original.fields)) {
+            if (cell.value === null || [fields.referralResult, fields.resultDate].includes(field)) continue;
+            const question = index.get(field);
+            if (!question || question.questionType !== cell.type) fail('verified-event-changed');
+            let value = cell.value;
+            if (cell.type === 'lookup') {
+                const option = question.options.find(option => String(option.id) === value);
+                value = option && writeLabel(question, option);
+                if (!value) fail('result-replacement-label-unavailable');
+            }
+            replacementCells.push({virt_field_name: field, question_id: question.questionId, question_type: cell.type, answer_value: value});
+        }
+        replacementCells.push(...encodeAnswers(parent.children, {
+            [fields.referralResult]: input.referralResult, [fields.resultDate]: {value: input.resultDate},
+        }, {endpoint: 'standalone', writeLabel}));
+        entry.update = {stage: 'attempted', method: 'standard', intentHash, before: rows};
+        await persistJournal();
+        try {
+            await api.assessments.create({...request, body: [{
+                question_id: parent.questionId, question_type: 'sub_assessment', virt_field_name: fields.parentField,
+                answer_value: '', subAssessmentQuestionAnswers: [{subAssessments: replacementCells}],
+            }]});
+        } catch { resumed = true; }
+        rows = await read();
+    }
+    const update = entry.update;
+    const original = update.before.find(row => row.id === entry.recordsetId);
+    if (!original) fail('invalid-journal');
+    const expected = {...original.fields};
+    for (const cell of cells) expected[cell.virt_field_name] = {type: cell.question_type, value: valueOf(cell)};
+    const populated = values => Object.fromEntries(Object.entries(values).filter(([, cell]) => cell.value !== null));
+    const inspect = async list => {
+        const candidates = list.filter(row => !update.before.some(prior => row.id === prior.id));
+        if (candidates.length !== 1 || update.replacementId !== undefined && candidates[0].id !== update.replacementId ||
+            await semanticHash(populated(candidates[0].fields)) !== await semanticHash(populated(expected))) fail('uncertain-result-save');
+        for (const prior of update.before) {
+            const current = list.find(row => row.id === prior.id);
+            if (prior.id === original.id && update.replacementId !== undefined && !current) continue;
+            if (!current || await semanticHash(current) !== await semanticHash(prior)) fail('existing-event-changed');
+        }
+        return candidates[0];
+    };
+    const replacement = await inspect(rows);
+    if (update.replacementId === undefined) {
+        const visible = await verifyReplacementVisibility({clientId: input.clientId, assessmentCode: input.assessmentCode,
+            originalRecordsetId: original.id, replacementRecordsetId: replacement.id});
+        if (visible !== true) fail('result-replacement-visibility-unverified');
+        const parents = toItems(await api.assessmentsMobile.getAnswers({path})).filter(q => q.virt_field_name === fields.parentField);
+        if (parents.length !== 1 || parents[0].question_id !== parent.questionId || parents[0].question_type !== 'sub_assessment' ||
+            parents[0].sub_assessment_answer_list?.filter(row => row.recordset_id === original.id).length !== 1) fail('original-event-not-visible');
+        await inspect(await read());
+        update.replacementId = replacement.id;
+        await persistJournal();
+        try {
+            await api.assessmentsMobile.addAnswer({...request, body: [{
+                question_id: parent.questionId, question_type: 'sub_assessment', virt_field_name: fields.parentField, answer_value: '',
+                subAssessmentQuestionAnswers: [{recordset_id: original.id, isDeleted: true, subAssessments: []}],
+            }]});
+        } catch { resumed = true; }
+        rows = await read();
+        await inspect(rows);
+    }
+    if (rows.some(row => row.id === original.id)) fail('uncertain-result-deactivation');
+    entry.recordsetId = replacement.id;
+    entry.update = {stage: 'verified', intentHash};
+    await persistJournal();
+    return {key: input.key, clientId: input.clientId, recordsetId: replacement.id, resultDate: input.resultDate, outcome: resumed ? 'reconciled' : 'verified'};
+}
+
 /** One new CE Event recordset per event key, written through the standard assessment endpoint,
  * which keeps provider and yes/no answers that mobile writes drop. Follow-up answers are
  * checked against the selected Event. */
-export function createCoordinatedEntryEventRecorder({api, store, fields: mapping, writeLabel, enrollmentSession}) {
+export function createCoordinatedEntryEventRecorder({api, store, fields: mapping, writeLabel, enrollmentSession, resultWrites = 'standard', verifyReplacementVisibility}) {
     if (!store?.withLock || !store?.read || !store?.write || typeof api?.assessments?.create !== 'function') fail('api-and-store-required');
+    if (!['standard', 'mobile'].includes(resultWrites)) fail('invalid-result-writer');
     if (typeof writeLabel !== 'function') fail('write-label-required');
     exactFields(mapping, roles);
     const fields = structuredClone(mapping);
@@ -101,11 +180,8 @@ export function createCoordinatedEntryEventRecorder({api, store, fields: mapping
         },
         write: (input, body) => api.assessments.create({path: {clientId: input.clientId, assessmentCode: input.assessmentCode}, query: {dateEffective: input.eventDate}, body}),
     });
-    /** Adds a referral result to an event this recorder verified. The standard endpoint only
-     * creates rows, so this sends just the result cells to the event's recordset through the
-     * mobile endpoint, which updates those cells and keeps the others, including the location. */
+    /** Add the result to an event verified under this key and reconcile interrupted operations. */
     async function recordResult(raw) {
-        if (typeof api.assessmentsMobile?.addAnswer !== 'function') fail('api-and-store-required');
         const input = normalizeResult(raw), scope = recorder.scopeOf(input.clientId);
         return store.withLock(scope, async () => {
             const entries = await store.read(scope);
@@ -122,7 +198,9 @@ export function createCoordinatedEntryEventRecorder({api, store, fields: mapping
             const result = outcome => ({key: input.key, clientId: input.clientId, recordsetId: entry.recordsetId, resultDate: input.resultDate, outcome});
             const resultFields = [fields.referralResult, fields.resultDate];
             const saved = row => cells.every(q => row.fields[q.virt_field_name]?.type === q.question_type && row.fields[q.virt_field_name]?.value === valueOf(q));
-            let rows = await read(), row = rows.find(row => row.id === entry.recordsetId);
+            let rows = await read();
+            const replacing = entry.update?.method === 'standard';
+            const row = (replacing ? entry.update.before : rows).find(row => row.id === entry.recordsetId);
             if (!row) fail('verified-event-changed');
             const eventOptions = index.get(fields.event).options, storedEvent = row.fields[fields.event]?.value, storedDate = row.fields[fields.eventDate]?.value;
             if (!Array.isArray(eventOptions)) fail('event-picklist-unavailable');
@@ -146,7 +224,7 @@ export function createCoordinatedEntryEventRecorder({api, store, fields: mapping
             };
             // Drift in the event's other answers is reported by record() under the same key.
             if (entry.update?.stage === 'verified') { if (!saved(row)) fail('verified-result-changed'); return result('already-present'); }
-            if (entry.update?.stage === 'attempted') {
+            if (entry.update?.stage === 'attempted' && !replacing) {
                 await reconcile();
                 entry.update = {stage: 'verified', intentHash};
                 await store.write(scope, structuredClone(entries));
@@ -157,6 +235,13 @@ export function createCoordinatedEntryEventRecorder({api, store, fields: mapping
                 entry.update = {stage: 'verified', intentHash};
                 await store.write(scope, structuredClone(entries));
                 return result('already-present');
+            }
+            if (typeof api.assessmentsMobile?.addAnswer !== 'function') fail('api-and-store-required');
+            if (replacing || resultWrites === 'standard') {
+                if (typeof verifyReplacementVisibility !== 'function' || typeof api.assessmentsMobile.getAnswers !== 'function') fail('result-replacement-verifier-required');
+                if (definition.questions.some(q => q.mandatory && !['label', 'blank'].includes(q.questionType))) fail('instrument-has-mandatory-questions');
+                return replaceResult({api, input, fields, parent, index, writeLabel, verifyReplacementVisibility, entry, intentHash, cells,
+                    read, rows, persistJournal: () => store.write(scope, structuredClone(entries))});
             }
             entry.update = {stage: 'attempted', intentHash, before: rows};
             await store.write(scope, structuredClone(entries));

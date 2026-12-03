@@ -9,7 +9,9 @@ export function nonempty(value) { return typeof value === 'string' && value.trim
 
 /** Shape check for a recorder journal, including an optional in-place row update. */
 export function checkJournal(entries, fail) {
-    const update = u => u === undefined || object(u) && ['attempted', 'verified'].includes(u.stage) && typeof u.intentHash === 'string' && (u.stage === 'attempted') === Array.isArray(u.before);
+    const update = u => u === undefined || object(u) && ['attempted', 'verified'].includes(u.stage) && typeof u.intentHash === 'string' &&
+        (u.method === undefined || u.method === 'standard' && u.stage === 'attempted') &&
+        (u.replacementId === undefined || u.method === 'standard' && positive(u.replacementId)) && (u.stage === 'attempted') === Array.isArray(u.before);
     if (!Array.isArray(entries) || new Set(entries.map(e => e?.key)).size !== entries.length || entries.some(e => !object(e) || e.version !== 1 || !nonempty(e.key) || !['attempted', 'verified'].includes(e.stage) || typeof e.intentHash !== 'string' || !Array.isArray(e.baseline) || e.stage === 'verified' && !positive(e.recordsetId) || !update(e.update))) fail('invalid-journal');
 }
 
@@ -52,7 +54,7 @@ export function rowHelpers(fail) {
  * answers that must read back, fields that must read back empty, extra intent-hash content and
  * the write request. write(input, body) sends it once.
  */
-export function createRowRecorder({api, store, enrollmentSession, fail, kind, noun, dateKey, parentField, normalize, compile, write}) {
+export function createRowRecorder({api, store, enrollmentSession, fail, kind, noun, dateKey, parentField, normalize, compile, prepare, write}) {
     if (enrollmentSession !== undefined && typeof enrollmentSession?.readEnrollment !== 'function') fail('invalid-enrollment-session');
     const tenantScope = apiScope(api, enrollmentSession);
     const {instant, valueOf} = rowHelpers(fail);
@@ -154,11 +156,13 @@ export function createRowRecorder({api, store, enrollmentSession, fail, kind, no
                 await store.write(scope, structuredClone(entries));
                 return result(row, 'reconciled');
             }
+            const body = prepare ? await prepare(input, compiled, definition) : compiled.body;
+            if (prepare) rows = await readRows(input);
             entry = {version: 1, key: input.key, intentHash, stage: 'attempted', baseline: rows};
             entries.push(entry);
             await store.write(scope, structuredClone(entries));
             let failed = false;
-            try { await write(input, compiled.body); } catch { failed = true; }
+            try { await write(input, body); } catch { failed = true; }
             rows = await readRows(input);
             const row = await reconcile();
             entry.stage = 'verified'; entry.recordsetId = row.id;

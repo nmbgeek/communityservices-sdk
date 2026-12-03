@@ -32,9 +32,13 @@ export interface HouseholdCreateResolutionInput {
  evidenceReference:string;confirmedNotApplied:true;
 }
 export interface HouseholdUi {
- readonly connection?:import("./connection.mjs").UiConnection;confirmNoHouseholds(clientId:number):Promise<boolean>;}
+ readonly connection?:import("./connection.mjs").UiConnection;confirmNoHouseholds(clientId:number):Promise<boolean>;
+ rejoinMember?(input:HouseholdMemberInput & {householdId:number;headClientId:number},beforeSave:()=>Promise<void>):Promise<void>;
+}
 export interface HouseholdMutation {key:string;householdId:number;headClientId:number;}
 export interface Households {
+ /** Append missing members and use the native Re-join Household action for returning members. */
+ includeMembers(input:HouseholdMutation & {members:HouseholdMemberInput[]}):Promise<HouseholdResult<string|null> & {added:number}>;
  read(householdId:number):Promise<HouseholdSnapshot>;
  /** Select by verified head, IDs and dates. Never sends a household mutation. */
  create(input:HouseholdMembershipReuseInput,options:{reuseContainingHousehold:'membership-only';createSeparateHousehold?:false}):Promise<HouseholdResult<string|null>>;
@@ -47,6 +51,6 @@ export interface Households {
  /** Only non-head relationships may change. */
  updateRelationships(input:HouseholdMutation&{members:{clientId:number;relationship:string}[]}):Promise<HouseholdResult>;
 }
-export function createHouseholds(options:{api:WellSkyClient;store:UiMutationStore;ui:HouseholdUi}):Households;
+export function createHouseholds(options:{api:WellSkyClient;store:UiMutationStore;ui:HouseholdUi;activeMembershipsOnly?:boolean}):Households;
 export function getHouseholdOptions():{householdTypes:string[];relationships:string[];verifiedOn:string};
 export function createHouseholdUi(options:{page:Page}):HouseholdUi;

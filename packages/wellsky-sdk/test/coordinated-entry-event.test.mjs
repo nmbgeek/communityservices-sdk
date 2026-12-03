@@ -28,12 +28,13 @@ function fixture(){
     if(mode==='changed')rows.at(-1).sub_assessment_list.find(c=>c.virt_field_name==='LOCATION').answer_value=null;
     if(mode==='after')throw Error('Lost response');}},
   // Like the live mobile endpoint: updates only the sent cells of the targeted recordset.
-  assessmentsMobile:{addAnswer:async req=>{mobile.push(structuredClone(req));if(mode==='mobile-before')throw Error('Uncertain update');
+  assessmentsMobile:{getAnswers:async()=>[{question_id:100,virt_field_name:'EVENTS',question_type:'sub_assessment',sub_assessment_answer_list:structuredClone(rows)}],addAnswer:async req=>{mobile.push(structuredClone(req));if(mode==='mobile-before')throw Error('Uncertain update');
    const update=req.body[0].subAssessmentQuestionAnswers[0],row=rows.find(r=>r.recordset_id===update.recordset_id);
+   if(update.isDeleted){assert.deepEqual(update.subAssessments,[]);assert.ok(row);rows.splice(rows.indexOf(row),1);if(mode==='mobile-after')throw Error('Lost deactivation response');return;}
    for(const c of update.subAssessments){const stored={...c,answer_value:c.question_type==='date'?persist(c).answer_value:c.answer_value};const i=row.sub_assessment_list.findIndex(x=>x.virt_field_name===c.virt_field_name);if(i<0)row.sub_assessment_list.push(stored);else row.sub_assessment_list[i]=stored;}
    if(mode==='mobile-clears-location')row.sub_assessment_list.find(c=>c.virt_field_name==='LOCATION').answer_value=null;
    if(mode==='mobile-after')throw Error('Lost update response');}}};
- return {api,store,rows,journal,parent,definition,writes,mobile,recorder:()=>createCoordinatedEntryEventRecorder({api,store,fields,writeLabel}),mode:v=>{mode=v;}};
+ return {api,store,rows,journal,parent,definition,writes,mobile,recorder:(config={resultWrites:'mobile'})=>createCoordinatedEntryEventRecorder({api,store,fields,writeLabel,...config}),mode:v=>{mode=v;}};
 }
 test('a referral keeps its provider location, result and lookup labels through the standard endpoint',async()=>{
  const f=fixture(),r=await f.recorder().record(input);
@@ -179,4 +180,62 @@ test('an enrollment session records events for household enrollments that the RE
  const recorder=()=>createCoordinatedEntryEventRecorder({api:f.api,store:f.store,fields,writeLabel,enrollmentSession});
  const r=await recorder().record(input);assert.equal(r.outcome,'verified');assert.equal(r.startDate,'2026-10-20T12:00:00.000Z');assert.deepEqual(reads,[{clientId:1,enrollmentId:10}]);
  assert.equal((await recorder().record(input)).outcome,'already-present');assert.equal(f.writes.length,1);
+});
+
+test('a later result is written to a new standard row and mobile deactivates only the original', async () => {
+ const f = fixture();
+ let visible = false, checks = 0;
+ const recorder = f.recorder({verifyReplacementVisibility: async target => {
+  assert.equal(target.originalRecordsetId, 1000);
+  assert.equal(target.replacementRecordsetId, 1002);
+  checks++;
+  return visible;
+ }});
+ await recorder.record(pending);
+ await recorder.record({...base,key:'neighbor',event:ev('PROBSOLV'),housedSafely:true});
+ const neighbor = structuredClone(f.rows[1]);
+ await assert.rejects(recorder.recordResult(later),reason('result-replacement-visibility-unverified'));
+ assert.equal(f.writes.length,3);
+ assert.equal(f.mobile.length,0);
+ visible = true;
+ const result = await recorder.recordResult(later);
+ assert.equal(result.recordsetId,1002);
+ assert.equal(result.outcome,'reconciled');
+ assert.equal(checks,2);
+ assert.deepEqual(f.rows[0],neighbor);
+ assert.equal(value(f.rows[1],'LOCATION'),'9001');
+ assert.equal(value(f.rows[1],'RESULT'),'61');
+ assert.deepEqual(f.mobile[0].body[0].subAssessmentQuestionAnswers,[{recordset_id:1000,isDeleted:true,subAssessments:[]}]);
+ assert.equal((await recorder.record(pending)).recordsetId,1002);
+ assert.equal((await recorder.recordResult(later)).outcome,'already-present');
+ assert.equal(f.mobile.length,1);
+ assert.equal(f.writes.length,3);
+});
+
+test('replacement misses, failed visibility checks and uncertain deactivations cannot authorize another write', async () => {
+ for (const [mode, failure, standardWrites, mobileWrites] of [
+   ['before','uncertain-result-save',2,0], ['mobile-before','uncertain-result-deactivation',2,1],
+ ]) {
+   const f = fixture(), recorder = f.recorder({verifyReplacementVisibility:async()=>true});
+   await recorder.record(pending);
+   f.mode(mode);
+   for(let attempt=0;attempt<2;attempt++)await assert.rejects(recorder.recordResult(later),reason(failure));
+   assert.equal(f.writes.length,standardWrites);
+   assert.equal(f.mobile.length,mobileWrites);
+ }
+ const f=fixture(), recorder=f.recorder({});
+ await recorder.record(pending);
+ await assert.rejects(recorder.recordResult(later),reason('result-replacement-verifier-required'));
+ assert.equal(f.writes.length,1);
+ assert.equal(f.mobile.length,0);
+});
+
+test('a lost deactivation acknowledgement verifies the standard replacement without replay',async()=>{
+ const f=fixture(), recorder=f.recorder({verifyReplacementVisibility:async()=>true});
+ await recorder.record(pending);
+ f.mode('mobile-after');
+ assert.equal((await recorder.recordResult(later)).outcome,'reconciled');
+ assert.equal((await recorder.recordResult(later)).outcome,'already-present');
+ assert.equal(f.writes.length,2);
+ assert.equal(f.mobile.length,1);
 });

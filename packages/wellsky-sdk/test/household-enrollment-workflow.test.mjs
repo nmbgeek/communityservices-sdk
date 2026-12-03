@@ -31,6 +31,20 @@ function fixture(faults={}){
   assessmentsMobile:{async addAnswer({path,query,body}){const state=clients.get(path.clientId),isRows=body.some(q=>q.question_type==='sub_assessment');counts[isRows?'rows':'scalar']++;for(const q of body){if(q.question_type==='sub_assessment'){for(const row of q.subAssessmentQuestionAnswers){state.rows.push({recordset_id:nextRow++,sub_assessment_list:row.subAssessments.map(q=>({...q,answer_value:q.answer_value||null}))});if(faults.partialRowsClient===path.clientId)throw Error('Partial batch response lost');}}else{state.history.push({field:q.virt_field_name,value:q.answer_value,date:query.dateEffective});if(path.assessmentCode==='EXIT'&&faults.partialExitScalarsClient===path.clientId)throw Error('Partial scalar response lost');}}return {success:true};}},
   subassessments:{async setEndDate({clientId,recordsetId,endDateField,endDate}){exitCounts.end++;clients.get(clientId).rows.find(r=>r.recordset_id===recordsetId).sub_assessment_list.find(q=>q.virt_field_name===endDateField).answer_value=endDate;}},
  };
+ // The fixture shares storage between the two routes. Workflow-specific tests below
+ // can still override an individual writer to simulate a partial or lost response.
+ const saveAnswers=api.assessmentsMobile.addAnswer;
+ api.assessments.create=async request=>{
+  const form=await api.assessments.getDefinition(request.path);
+  const body=request.body.map(cell=>{
+   const q=form.questions.find(q=>q.fieldName===cell.virt_field_name);
+   if(q?.questionType!=='lookup'||!cell.answer_value)return cell;
+   const option=q.options.find(o=>o.name===cell.answer_value);
+   assert.ok(option,'standard lookup writes require a verified label');
+   return {...cell,answer_value:String(option.id)};
+  });
+  return saveAnswers({...request,body});
+ };
  const discovery={getProviderAssessments:async({providerId})=>({providerId,defaults:['entry','interim','exit'].map((phase,i)=>({location:['showHudEntry','showHudInterim','showHudExit'][i],resolution:'resolved',assessment:{assessmentId:i+1,code:phase.toUpperCase(),name:phase,assignedToAssessmentTab:true}}))})};
  const enrollmentSession={async readEnrollment(target){const e=entries.find(e=>e.enrollmentId===target.enrollmentId&&e.clientId===target.clientId);assert.ok(e,'authoritative target exists');return {source:'gwt-rpc',tenant:api.tenant,sessionId:'session',revision:'fresh',...target,providerId:e.enrollmentProvider,enrollmentType:e.type,projectStartDate:e.projectStartDate,householdClientIds:[1,2,3,4],members:entries.filter(member=>e.grouped?member.grouped:member.enrollmentId===e.enrollmentId).map(e=>({clientId:e.clientId,enrollmentId:e.enrollmentId})),reviews:structuredClone(clients.get(target.clientId).reviews),exits:entries.filter(member=>e.grouped?member.grouped:member.enrollmentId===e.enrollmentId).map(m=>structuredClone(exits.get(m.clientId)??{clientId:m.clientId,enrollmentId:m.enrollmentId,projectExitDate:null,destination:null,destinationCode:null,reasonForLeaving:null,reasonForLeavingCode:null,exitSubgroupId:null,clientIds:[m.clientId],enrollmentIds:[m.enrollmentId]})),...(faults.snapshot??{})};}};
  const attachMember=clientId=>{if(!entries.some(e=>e.clientId===clientId)){entries.push({...entries[0],clientId,enrollmentId:50+clientId,grouped:true});}entries[0].grouped=true;};
@@ -41,7 +55,7 @@ function fixture(faults={}){
  const setExit=(clientId,input=exitInput(),overrides={})=>{const member=entries.find(e=>e.clientId===clientId);assert.ok(member);const selected=input.clientIds??input.members?.map(m=>m.clientId)??[1,2];exits.set(clientId,{clientId,enrollmentId:member.enrollmentId,projectExitDate:input.exitDate,destination:input.destination,destinationCode:'RENTAL',reasonForLeaving:input.reasonForLeaving,reasonForLeavingCode:'COMPLETED',exitSubgroupId:selected.length===2&&selected.includes(1)&&selected.includes(2)?'exit-group-50':'exit-group-'+selected.join('-'),clientIds:[...selected],enrollmentIds:selected.map(id=>entries.find(e=>e.clientId===id).enrollmentId),...overrides});exitDetails.set(clientId,{destinationDetails:structuredClone(input.destinationDetails??null),reasonForLeavingOther:input.reasonForLeavingOther??null});};
  const exitUi={async readExitDetails(target){if(faults.exitDetailsReadFails)throw Error('Exit detail read unavailable');return structuredClone(exitDetails.get(target.clientId)??{destinationDetails:null,reasonForLeavingOther:null});},async validateExit(input){exitCounts.validate++;assert.ok(input.clientIds.length>0);assert.ok(input.clientIds.includes(input.clientId));assert.equal(entries.find(e=>e.clientId===input.clientId)?.enrollmentId,input.enrollmentId);if(faults.exitValidation)throw Error('Invalid UI exit option');},async saveExit(input){exitCounts.save++;if(faults.exitNoCommit)throw Error('Exit response lost before commit');for(const id of input.clientIds){setExit(id,input);if(faults.partialExit)throw Error('Partial exit response lost');}const excluded=entries.find(e=>!input.clientIds.includes(e.clientId));if(excluded&&faults.changeUnselectedEntryDate)excluded.projectStartDate='2026-10-20T16:00:00Z';if(excluded&&faults.changeUnselectedExit)setExit(excluded.clientId,{...input,clientIds:[excluded.clientId]});if(excluded&&faults.changeUnselectedDetails)exitDetails.get(excluded.clientId).reasonForLeavingOther='Unexpected changed reason';if(faults.lostExitResponse)throw Error('Exit response lost after commit');}};
  const memberEntryDatePort=createMemberEntryDatePort({api,enrollmentSession});
- return {api,store,discovery,helpers,enrollmentSession,memberEntryDatePort,additionCounts,exitUi,entries,exits,exitDetails,exitCounts,setExit,clients,journal,counts,household,attachMember,workflow:()=>createEnrollmentWorkflow({api,store,discovery,helpers,enrollmentSession,exitUi,memberEntryDatePort})};
+ return {writeLabel:(_q,o)=>o.name,api,store,discovery,helpers,enrollmentSession,memberEntryDatePort,additionCounts,exitUi,entries,exits,exitDetails,exitCounts,setExit,clients,journal,counts,household,attachMember,workflow:()=>createEnrollmentWorkflow({api,store,discovery,helpers,enrollmentSession,exitUi,memberEntryDatePort,writeLabel:(_q,o)=>o.name})};
 }
 
 test('household entry and review retain distinct member identities and member-specific answers',async()=>{
@@ -260,7 +274,7 @@ test('exit preceding an existing review and interim after a stored exit are reje
 });
 test('entry retry after exit verification replacement recognizes the closed original rows',async()=>{
  const f=fixture(),entry=await f.workflow().createHouseholdEnrollment(entryInput()),input=exitInput();
- for(const member of input.members){const original=entry.members.find(m=>m.clientId===member.clientId);member.assessment.carryForward=[];member.assessment.endDates=[{parentField:'ROWS',recordsetId:original.recordsetIds.a,startDateField:'START',endDateField:'END',endDate:reviewDate}];member.assessment.subassessments=[row('replacement-'+member.clientId,exitDate)];}
+ for(const member of input.members){const original=entry.members.find(m=>m.clientId===member.clientId);member.assessment.carryForward=[];member.assessment.rowWriteMode='mobile-in-place';member.assessment.endDates=[{parentField:'ROWS',recordsetId:original.recordsetIds.a,startDateField:'START',endDateField:'END',endDate:reviewDate}];member.assessment.subassessments=[row('replacement-'+member.clientId,exitDate)];}
  const result=await f.workflow().exitHousehold(input);assert.equal(f.exitCounts.end,2);assert.equal(new Set(result.members.flatMap(m=>Object.values(m.recordsetIds))).size,2);
  const before=structuredClone({counts:f.counts,exitCounts:f.exitCounts});assert.equal((await f.workflow().createHouseholdEnrollment(entryInput())).outcome,'already-present');assert.equal((await f.workflow().exitHousehold(input)).outcome,'already-present');assert.deepEqual({counts:f.counts,exitCounts:f.exitCounts},before);for(const id of [1,2])assert.equal(f.clients.get(id).rows.length,3);
 });
@@ -382,6 +396,18 @@ test('later entry refuses invalid plans, existing members, root dates and unavai
 test('lost successful entry-date response reconciles once and a noncommitted date never retries',async()=>{
  for(const commits of [true,false]){const faults=commits?{lostDateResponse:true}:{dateNoCommit:true},f=fixture(faults);await f.workflow().createHouseholdEnrollment(entryInput());if(commits){await f.workflow().addHouseholdMembers(additionInput());await f.workflow().addHouseholdMembers(additionInput());}else{await assert.rejects(f.workflow().addHouseholdMembers(additionInput()));const before=structuredClone(f.counts);faults.dateNoCommit=false;await assert.rejects(f.workflow().addHouseholdMembers(additionInput()),/uncertain member entry date/);assert.deepEqual(f.counts,before);f.entries.find(e=>e.clientId===3).projectStartDate=childEntryDate;await f.workflow().addHouseholdMembers(additionInput());}assert.equal(f.additionCounts.date,1);assert.equal(f.counts.attach,2);assert.equal(f.clients.get(3).rows.length,2);}
 });
+test('an unverified member date preserves the original HTTP failure across a restart without replay',async()=>{
+ const f=fixture();
+ await f.workflow().createHouseholdEnrollment(entryInput());
+ const denied=Object.assign(new Error('private upstream detail'),{status:401,kind:'auth'});let attempts=0;
+ f.api.enrollments.updateEntryAssessment=async()=>{attempts++;throw denied;};
+ const check=error=>error.code==='UNCERTAIN_MEMBER_ENTRY_DATE_REQUIRES_RECONCILIATION'&&
+  error.committed==='unknown'&&error.status===401&&error.step==='memberEntryDate';
+ await assert.rejects(f.workflow().addHouseholdMembers(additionInput()),error=>check(error)&&error.cause.errors[0]===denied);
+ await assert.rejects(f.workflow().addHouseholdMembers(additionInput()),check);
+ assert.equal(attempts,1);
+ assert.equal(JSON.stringify([...f.journal.values()]).includes(denied.message),false);
+});
 test('a partial multi-member date stage preserves the completed date and blocks replay of the uncertain one',async()=>{
  const faults={dateNoCommitClient:4},f=fixture(faults);await f.workflow().createHouseholdEnrollment(entryInput());await assert.rejects(f.workflow().addHouseholdMembers(additionInput([3,4])));assert.equal(Date.parse(f.entries.find(e=>e.clientId===3).projectStartDate),Date.parse(childEntryDate));assert.equal(Date.parse(f.entries.find(e=>e.clientId===4).projectStartDate),Date.parse(entryDate));assert.equal(f.clients.get(3).rows.length,0);assert.equal(f.additionCounts.date,2);
  await assert.rejects(f.workflow().addHouseholdMembers(additionInput([3,4])),/uncertain member entry date/);assert.equal(f.additionCounts.date,2);f.entries.find(e=>e.clientId===4).projectStartDate=childEntryDate;const result=await f.workflow().addHouseholdMembers(additionInput([3,4]));assert.deepEqual(result.members.map(m=>m.clientId),[3,4]);assert.equal(f.additionCounts.date,2);assert.equal(f.counts.attach,2);
@@ -477,7 +503,7 @@ function householdBirthFixture(){
  f.api.assessmentsMobile.getAnswers=args=>f.api.assessments.get(args);
  f.api.clients.get=async({path})=>({clientId:path.clientId,isActive:true,svpprofdob:births.get(path.clientId)?.dateOfBirth??null});
  f.api.clients.update=async({path,body})=>{const id=path.client_id;writes.set(id,(writes.get(id)??0)+1);births.set(id,{dateOfBirth:body.svpprofdob.slice(0,10),effectiveDate:body.dateEffective});};
- const add=f.api.assessmentsMobile.addAnswer;f.api.assessmentsMobile.addAnswer=async args=>{assert.ok(!args.body.some(q=>q.virt_field_name==='SVPPROFDOB'));return add(args);};
+ const add=f.api.assessments.create;f.api.assessments.create=async args=>{assert.ok(!args.body.some(q=>q.virt_field_name==='SVPPROFDOB'));return add(args);};
  const ui={read:async id=>births.get(id)?.dateOfBirth??null,validateRestDate:async()=>{},correctAtEntry:async()=>{throw Error('Unexpected correction');}};
  const birthDates=createDateOfBirth({api:f.api,store:f.store,ui});
  const entry=entryInput();for(const member of entry.members)member.assessment.answers.SVPPROFDOB={value:member.clientId===1?'1984-02-29':'1992-07-03'};
@@ -745,4 +771,31 @@ test('household entry pins the earlier DOB revision for each member before enrol
  earlier='2026-10-18T16:00:00';
  await assert.rejects(run(),{code:'DOB_HISTORY_CONFLICT'});
  assert.equal(f.counts.entry,1);assert.equal(f.counts.attach,1);assert.equal(f.writes.size,0);
+});
+
+
+test('an earlier member Entry on the native rejoin day accepts the exact journaled interval',async()=>{
+ const entryAt='2026-11-30T09:00:00Z',storedJoin='2026-11-30T17:00:00.000Z';
+ for(const [joined,receipt,permitted] of [
+  [storedJoin,storedJoin,true],
+  ['2026-11-30T12:00:00.000Z',undefined,true],
+  [storedJoin,undefined,false],
+  [storedJoin,'2026-11-29T17:00:00.000Z',false],
+ ]){
+  const f=fixture();await f.workflow().createHouseholdEnrollment(entryInput());
+  const current=f.household.clients.find(c=>c.clientId===3);
+  f.household.clients.push({...current,dateLeft:'2026-11-25T17:00:00Z'});
+  current.dateJoined=joined;
+  if(receipt)f.journal.set(JSON.stringify([testTenant,'household-management']),[{householdId:30,finished:[3],rejoinedAt:{3:receipt}}]);
+  const plan=additionInput();plan.entryDate=entryAt;
+  plan.members[0].assessment.subassessments=[row('a',entryAt),row('b',entryAt)];
+  if(permitted){
+   const result=await f.workflow().addHouseholdMembers(plan);
+   assert.equal(result.members[0].effectiveDate,new Date(entryAt).toISOString());
+  }else{
+   const before=structuredClone(f.counts);
+   await assert.rejects(f.workflow().addHouseholdMembers(plan),/member is not active in household at entry/);
+   assert.deepEqual(f.counts,before);
+  }
+ }
 });

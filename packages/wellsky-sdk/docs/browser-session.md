@@ -156,3 +156,17 @@ This behavior applies to SDK helpers using the managed page lock. A raw Playwrig
 Sandbox REST enrollment-list and complete-enrollment reads returned HTTP 400 with `42703: column v.entry_date_effective does not exist` after household attachment. This occurred after both an ordinary UI save and a direct RPC replay. The replay fixture reproduced it before its interim was created. Fresh UI/GWT reads confirmed the stored enrollment and reviews.
 
 This indicates a server query/schema problem in the observed grouped-enrollment read path. A schema/version mismatch is a possible explanation, not a confirmed root cause. It is distinct from the verification-date cutoff issue. The client cannot repair the server column/view, and changing record dates or repeating creation is not a workaround. Consumers relying on those REST reads need a verified GWT read path or an upstream WellSky fix; a failed REST read must never mean "record absent."
+
+## Download reports delivered to the BI Inbox
+
+Give the authenticated account a BusinessObjects license. When scheduling reports in BusinessObjects, select **BI Inbox** as the destination and the downloading account as the recipient. The helper reads reports that have already been delivered.
+
+For Get Help’s CES exits report, schedule raw CSV with column headers, UTF-8 encoding, and a comma delimiter. Schedule delivery after the reporting rebuild and before the worker’s 5 a.m. Eastern pickup. Validate the downloaded header for `Client Uid`, `Entry Exit Uid`, and `Entry Exit Exit Date` before processing the file.
+
+Use `createBusinessObjectsInbox({page: session.page})` with an authenticated `openUiSession`. `listReports()` scrolls through the delivered messages and returns their titles in inbox order. `downloadReports(titles)` returns one result per requested title in request order. The inbox already shows the newest deliveries first, so the helper selects the first match and loads later pages only as needed. A missing-title lookup reads through the final page. Matching ignores case and accepts an optional delivery number and `.csv` extension. Pass an exact delivered title to select a specific delivery.
+
+Each successful result includes the filename and bytes. Missing titles and download failures have distinct results. A failure to open the BI Inbox rejects the operation with `BI_INBOX_UNAVAILABLE`. The helper downloads sequentially, closes the reporting window, and removes its temporary reporting-host route. The application owns validation and storage of the returned files.
+
+A December 2, 2026 read-only production check used legacy login and an installed Microsoft Edge 158 executable supplied to `openUiSession({chromium, executablePath, ...loginOptions})`. It listed 2,374 deliveries across 48 pages, downloaded reports from the first and second pages in one batch, and returned `missing` after searching all 48 pages for an absent title. A Linux Chromium 141 headless shell opened a blank BI frame. If you encounter that symptom, try the full browser used by staff or the worker. Both runs reported some missing SAP script resources, including the run that downloaded the reports successfully.
+
+See [the report example](../examples/business-objects.mts).
