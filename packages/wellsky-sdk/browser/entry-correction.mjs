@@ -222,7 +222,6 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,ver
     }
     let rowBaselines;
     if(standardCorrection){
-     if(typeof verifyReplacementVisibility!=='function')throw makeError('a provider visibility reader is required for standard row replacement',{code:'WORKFLOW_CONFIGURATION_INVALID',fields:['verifyReplacementVisibility']});
      if(typeof api.enrollments?.updateEntryAssessment!=='function'||typeof api.enrollments?.getAssessment!=='function'||typeof api.assessmentsMobile?.getAnswers!=='function'||typeof api.assessmentsMobile?.addAnswer!=='function')fail('enrollment assessment and mobile deactivation operations required',{code:'WORKFLOW_CONFIGURATION_INVALID'});
      rowBaselines=await otherRowViews(observed.raw);
      for(const plan of rowPlans){

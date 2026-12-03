@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.1 - 2026-12-03
+
+- Entry corrections and Coordinated Entry referral results verify replacement rows with the configured account, including an administrator account. A separate provider visibility check is optional.
+
 ## 0.18.0 - 2026-12-03
 
 - Track standard Entry row replacements by their original logical key. Verify provider visibility before deactivating the old row and return the active recordset ID on replay (#32).

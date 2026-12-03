@@ -173,10 +173,7 @@ If an adopted Entry predates new optional subassessment groups, supply their fie
 `correctEntry` patches an entry at its original effective timestamp. Supply the verified `createEnrollment` key as `enrollmentKey` and a new stable `key` for each correction. Configure `enrollmentSession`; built-in sessions discover exact lookup labels automatically. An explicit `writeLabel` callback overrides that discovery. A correction requires an open enrollment with no interim reviews or exit workflows.
 
 ```ts
-const workflow = createEnrollmentWorkflow({
-  ...dependencies,
-  verifyReplacementVisibility: readReplacementAsIntendedProvider,
-});
+const workflow = createEnrollmentWorkflow(dependencies);
 const corrected = await workflow.correctEntry({
   key: sourceCorrectionId,
   enrollmentKey: sourceEnrollmentId,
@@ -196,9 +193,9 @@ const corrected = await workflow.correctEntry({
 
 Scalars use the standard assessment endpoint, which supports same-date updates. The batch includes every mandatory scalar, preserving its current value unless the patch explicitly answers or clears it. Missing mandatory values require an explicit answer, or an explicit clear for a supported non-yes/no type; lookup values require verified write labels. Readback checks one second after the original instant so stored yes/no values are visible.
 
-By default, a changed row is appended through `enrollments.updateEntryAssessment` on the existing enrollment. The SDK copies untouched answers, sends lookup labels, and compares the resulting recordset in the current, Entry-dated, and enrollment-scoped reads. The `verifyReplacementVisibility` callback receives the client, enrollment, writing provider, assessment, parent field, and original and replacement IDs. Use the intended provider’s access to read the replacement and return `true` when its answers are visible. The SDK then deactivates the original through mobile and verifies that its neighbors and the replacement are intact. Read the active ID from `corrected.recordsetIds[originalEntryRowKey]`. Replaying the registration, original enrollment, or correction follows the active binding.
+By default, a changed row is appended through `enrollments.updateEntryAssessment` on the existing enrollment. The SDK copies untouched answers, sends lookup labels, and compares the resulting recordset in the current, Entry-dated, and enrollment-scoped reads. These reads use the configured credentials. An administrator can complete the correction with the existing login. The SDK then deactivates the original through mobile and verifies that its neighbors and the replacement are intact. Read the active ID from `corrected.recordsetIds[originalEntryRowKey]`. Replaying the registration, original enrollment, or correction follows the active binding.
 
-A new standard row correction requires the visibility callback. If visibility cannot be confirmed after the append, the original stays active. Retry with the same key to verify the existing replacement. An uncertain append or deactivation stays pending until readback establishes its outcome. Use `(await workflow.getStatus({clientId, key: correctionKey}))?.rowReplacements` to inspect the verified replacement ID and the journaled deactivation state (`pending`, `attempted` or `verified`).
+To check what a specific provider can see, optionally supply `verifyReplacementVisibility`. It receives the client, enrollment, writing provider, assessment, parent field, and original and replacement IDs. When configured, it must return `true` before deactivation. If a correction stopped at this check, resume with the same key and store to reuse the saved replacement. An uncertain append or deactivation stays pending until readback establishes its outcome. Use `(await workflow.getStatus({clientId, key: correctionKey}))?.rowReplacements` to inspect the verified replacement ID and the journaled deactivation state (`pending`, `attempted` or `verified`).
 
 For integrations that require the existing recordset ID, `rowWriteMode: 'mobile-in-place'` explicitly selects the legacy route and its writing-provider visibility. An existing mobile correction journal keeps that route on replay. If an older mobile write returned HTTP 200 and reads still show the original value, use the [rejected correction procedure](#resolve-a-rejected-correction) when independent evidence establishes non-application. Once resolved, start a standard replacement with a new correction key.
 

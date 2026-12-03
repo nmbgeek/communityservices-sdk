@@ -298,7 +298,7 @@ export interface EnrollmentWorkflowOptions {
   standardAssessmentWrites?:boolean;
   /** In explicit legacy mobile mode, send these row groups through standard assessments. New standard workflows send all row groups there. */
   standardSubassessmentFields?:readonly string[];
-  /** Verify the new Entry row using the intended provider’s access before deactivating the original. */
+  /** Optional additional provider access check. When supplied, it must return true before deactivation. */
   verifyReplacementVisibility?:(target:{clientId:number;enrollmentId:number;providerId:number;assessmentCode:string;parentField:string;originalRecordsetId:number;replacementRecordsetId:number})=>Promise<boolean>;
   /** Override the yes/no writer. Explicit mobile selects the legacy workflow when standardAssessmentWrites is omitted. */
   yesNoWrites?:'mobile'|'standard';

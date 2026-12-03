@@ -212,11 +212,27 @@ test('a later result is written to a new standard row and mobile deactivates onl
  assert.equal(f.writes.length,3);
 });
 
-test('replacement misses, failed visibility checks and uncertain deactivations cannot authorize another write', async () => {
+test('a pending standard result resumes without an additional provider check or a second append', async () => {
+ const f=fixture(), recorder=f.recorder({});
+ await recorder.record(pending);
+ const held=f.recorder({verifyReplacementVisibility:async()=>false});
+ await assert.rejects(held.recordResult(later),reason('result-replacement-visibility-unverified'));
+ assert.equal(f.mobile.length,0);
+ const result=await recorder.recordResult(later);
+ assert.equal(result.outcome,'reconciled');
+ assert.deepEqual(f.rows.map(row=>row.recordset_id),[result.recordsetId]);
+ assert.equal(value(f.rows[0],'RESULT'),'61');
+ assert.deepEqual(f.mobile[0].body[0].subAssessmentQuestionAnswers,[{recordset_id:1000,isDeleted:true,subAssessments:[]}]);
+ assert.equal((await recorder.recordResult(later)).outcome,'already-present');
+ assert.equal(f.writes.length,2);
+ assert.equal(f.mobile.length,1);
+});
+
+test('replacement misses and uncertain deactivations cannot authorize another write', async () => {
  for (const [mode, failure, standardWrites, mobileWrites] of [
    ['before','uncertain-result-save',2,0], ['mobile-before','uncertain-result-deactivation',2,1],
  ]) {
-   const f = fixture(), recorder = f.recorder({verifyReplacementVisibility:async()=>true});
+   const f = fixture(), recorder = f.recorder({});
    await recorder.record(pending);
    f.mode(mode);
    for(let attempt=0;attempt<2;attempt++)await assert.rejects(recorder.recordResult(later),reason(failure));
@@ -225,13 +241,15 @@ test('replacement misses, failed visibility checks and uncertain deactivations c
  }
  const f=fixture(), recorder=f.recorder({});
  await recorder.record(pending);
- await assert.rejects(recorder.recordResult(later),reason('result-replacement-verifier-required'));
+ delete f.api.assessmentsMobile.getAnswers;
+ await assert.rejects(recorder.recordResult(later),reason('api-and-store-required'));
  assert.equal(f.writes.length,1);
  assert.equal(f.mobile.length,0);
+ assert.throws(()=>f.recorder({verifyReplacementVisibility:false}),reason('invalid-replacement-visibility-verifier'));
 });
 
 test('a lost deactivation acknowledgement verifies the standard replacement without replay',async()=>{
- const f=fixture(), recorder=f.recorder({verifyReplacementVisibility:async()=>true});
+ const f=fixture(), recorder=f.recorder({});
  await recorder.record(pending);
  f.mode('mobile-after');
  assert.equal((await recorder.recordResult(later)).outcome,'reconciled');

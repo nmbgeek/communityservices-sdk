@@ -39,7 +39,6 @@ A dash means the answer is refused for that event. The mapping follows the form'
 ```ts
 const recorder = createCoordinatedEntryEventRecorder({
   api, store, fields,
-  verifyReplacementVisibility: readReplacementAsIntendedProvider,
   writeLabel: (question, option) => verifiedLabels.get(`${question.fieldName}:${option.code}`),
 });
 await recorder.record({
@@ -69,9 +68,9 @@ await recorder.recordResult({
 });
 ```
 
-`recordResult` uses the standard assessment endpoint to append a replacement with the original event answers and the new result. Configure `verifyReplacementVisibility` to read the replacement under the intended provider and return `true` when the answers are visible. It receives the client ID, assessment code, original row ID, and replacement row ID. The recorder compares the full replacement and neighboring rows and confirms the original is visible on mobile. Then it deactivates the original by ID through Mobile Assessment. This removes the original from historical reads. Use the returned `recordsetId` for subsequent operations.
+`recordResult` uses the standard assessment endpoint to append a replacement with the original event answers and the new result. Using the configured credentials, the recorder compares the full replacement and neighboring rows and confirms the original is visible on mobile. Then it deactivates the original by ID through Mobile Assessment. This removes the original from historical reads. Use the returned `recordsetId` for subsequent operations.
 
-If the provider check fails, the original and replacement stay in place. Resume with the same key and store. The journal records each write attempt before submission, and a retry reconciles a pending append or deactivation through fresh reads. It never repeats a write of uncertain outcome. The original event's result may arrive after the client's enrollment ends.
+To require an additional provider-specific read, optionally configure `verifyReplacementVisibility`. It receives the client ID, assessment code, original row ID, and replacement row ID. The original stays active until the callback returns `true`. Resume with the same key and store. The journal records each write attempt before submission, and a retry reconciles a pending append or deactivation through fresh reads. It never repeats a write of uncertain outcome. The original event's result may arrive after the client's enrollment ends.
 
 An explicit `resultWrites: 'mobile'` selects the legacy in-place result update, which restricts the new answers' visibility to the writing provider. An already-attempted legacy update keeps its original reconciliation rules after upgrade. To record a Problem Solving/Diversion or post-placement follow-up event with a known yes/no answer, pass `housedSafely` or `enrolledInAftercare` to `record`.
 

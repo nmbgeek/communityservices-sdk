@@ -68,7 +68,7 @@ See [shelter contracts](../browser/shelters.d.mts), [shelter workflow](shelters.
 
 ### Coordinated Entry Events
 
-`createCoordinatedEntryEventRecorder` and `CoordinatedEntryEventConflictError`: [event guide](coordinated-entry-events.md), [declarations](../browser/coordinated-entry-event.d.mts). `record` creates one journaled CE Event row per event key through the standard assessment endpoint and verifies every answer, including provider locations and yes/no results. For a later referral result, `recordResult` writes a replacement and deactivates the original after the caller verifies visibility.
+`createCoordinatedEntryEventRecorder` and `CoordinatedEntryEventConflictError`: [event guide](coordinated-entry-events.md), [declarations](../browser/coordinated-entry-event.d.mts). `record` creates one journaled CE Event row per event key through the standard assessment endpoint and verifies every answer, including provider locations and yes/no results. For a later referral result, `recordResult` writes a replacement and verifies the saved answers through the configured account before deactivating the original.
 
 ## Entry / Exit deletion
 

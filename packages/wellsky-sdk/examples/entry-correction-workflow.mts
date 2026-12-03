@@ -6,8 +6,8 @@ import {
 } from '@choiceapps/communityservices-sdk/browser';
 
 /** The application supplies explicit answers, clears and original row keys.
- * For row patches, dependencies.verifyReplacementVisibility reads the newly
- * assigned ID using the intended provider's access before deactivation.
+ * The SDK verifies the replacement through the configured account before
+ * deactivating the original.
  * The receipt maps each original logical key to its active recordset ID.
  * Reuse the original entry store; input.key identifies this correction, while
  * input.enrollmentKey identifies the existing createEnrollment operation. */
