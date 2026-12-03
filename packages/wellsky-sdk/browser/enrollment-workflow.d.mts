@@ -86,8 +86,8 @@ export interface EntryCorrectionInput {
  answers?:Answers;
  /** Explicit clears; an omitted field stays unchanged. Clear is distinct from No. */
  clear?:string[];
- /** New in-place row corrections require explicit acceptance of mobile provider-only visibility. */
- rowWriteMode?:'mobile-in-place';
+ /** Standard replaces the bound row. Mobile explicitly requests an in-place write with provider-only visibility. */
+ rowWriteMode?:'standard'|'mobile-in-place';
  subassessments?:EntryRowCorrection[];
 }
 export interface EntryCorrectionResult extends EnrollmentWorkflowResult {enrollmentKey:string;}
@@ -169,6 +169,8 @@ export interface EnrollmentWorkflowStatus {
   exitSubgroupId?:string|null;
   recordsetIds:Record<string,number>;
   steps:{name:string;state:'attempted'|'verified';failure?:EntryCorrectionFailure}[];
+  /** Verified standard append receipts for this correction, including those awaiting deactivation. */
+  rowReplacements?:Array<{key:string;parentField:string;originalRecordsetId:number;replacementRecordsetId:number;deactivation:'pending'|'attempted'|'verified'}>;
   resolution?:EntryCorrectionResolution;
 }
 export interface EnrollmentWorkflow {
@@ -296,6 +298,8 @@ export interface EnrollmentWorkflowOptions {
   standardAssessmentWrites?:boolean;
   /** In explicit legacy mobile mode, send these row groups through standard assessments. New standard workflows send all row groups there. */
   standardSubassessmentFields?:readonly string[];
+  /** Verify the new Entry row using the intended provider’s access before deactivating the original. */
+  verifyReplacementVisibility?:(target:{clientId:number;enrollmentId:number;providerId:number;assessmentCode:string;parentField:string;originalRecordsetId:number;replacementRecordsetId:number})=>Promise<boolean>;
   /** Override the yes/no writer. Explicit mobile selects the legacy workflow when standardAssessmentWrites is omitted. */
   yesNoWrites?:'mobile'|'standard';
   /** Explicit tenant-verified override. When omitted, a configured readPicklistOptions reader supplies exact catalog labels automatically. */

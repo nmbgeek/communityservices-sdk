@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {raceCategoryText,readRaceAnswer} from './race-ethnicity.mjs';
-import {createCatalogWriteLabelResolver,encodeAnswers,parseRestInstant,toItems} from '../dist/esm/index.js';
+import {applyEntryRowReplacements,readReplacementViews} from './entry-row-replacement.mjs';
+import {createCatalogWriteLabelResolver,encodeAnswers,encodeNewSubassessmentRow,parseRestInstant,toItems} from '../dist/esm/index.js';
 
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const canonical=v=>JSON.stringify(v,(_,x)=>object(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
@@ -15,8 +16,8 @@ export function correctionFailureDetails(error){
 }
 
 /** Internal correction writer. The workflow supplies its existing client locks and journal scopes. */
-export function createEntryCorrector({api,store,enrollmentSession,writeLabel,discover,refreshAfter,changed,scope,reservationScope,makeError}){
- const fail=reason=>{throw makeError(reason);};
+export function createEntryCorrector({api,store,enrollmentSession,writeLabel,verifyReplacementVisibility,listEnrollments,discover,refreshAfter,changed,scope,reservationScope,makeError}){
+ const fail=(reason,options)=>{throw makeError(reason,options);};
  const fields=(v,allowed)=>{if(!object(v)||Object.keys(v).some(k=>!allowed.includes(k)))fail('unknown or invalid correction fields');};
  const key=v=>{if(typeof v!=='string'||!v.trim()||v.length>200)fail('stable correction key required');};
  const value=(type,v)=>{
@@ -56,7 +57,7 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,dis
   fields(raw,resolving?['key','enrollmentKey','clientId','evidenceReference','confirmNotApplied']:['key','enrollmentKey','clientId','answers','clear','subassessments','rowWriteMode']);
   // Permissions are independent of the correction intent stored by earlier SDK versions.
   const {confirmNotApplied,rowWriteMode,...serializable}=raw;
-  if(rowWriteMode!==undefined&&rowWriteMode!=='mobile-in-place')throw makeError('invalid entry correction rowWriteMode',{code:'WORKFLOW_CONFIGURATION_INVALID',fields:['rowWriteMode']});
+  if(rowWriteMode!==undefined&&!['standard','mobile-in-place'].includes(rowWriteMode))throw makeError('invalid entry correction rowWriteMode',{code:'WORKFLOW_CONFIGURATION_INVALID',fields:['rowWriteMode']});
   const input=structuredClone(serializable);key(input.key);key(input.enrollmentKey);
   if(resolving){key(input.evidenceReference);if(typeof confirmNotApplied!=='function')fail('independent non-application confirmation required');}
   if(!positive(input.clientId)||!Array.isArray(input.subassessments??[]))fail('invalid correction client or rows');
@@ -73,7 +74,9 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,dis
    const entries=records.filter(r=>r.kind==='entry'&&r.key===input.enrollmentKey&&r.stage==='verified');
    if(entries.length!==1)fail('verified enrollment workflow required');const entry=entries[0];
    const matches=records.filter(r=>r.key===input.key);if(matches.length>1)fail('duplicate correction journal keys');let record=matches[0];
-   const intentHash=hash(input);
+   const standardCorrection=record?record.rowWriteMode==='standard':Boolean(input.subassessments?.length)&&rowWriteMode!=='mobile-in-place';
+   // A consumer predating replacement support must reject this intent before an in-place write.
+   const intentHash=hash(standardCorrection?{...input,rowWriteMode:'standard'}:input);
    if(resolving){
     if(!record||record.kind!=='correction'||record.enrollmentKey!==input.enrollmentKey)fail('matching correction journal required');
     if(record.stage==='verified')fail('verified correction cannot be rejected');
@@ -91,6 +94,12 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,dis
    const verifyEnrollment=async()=>{
     const s=await enrollmentSession.readEnrollment(target);
     if(s?.source!=='gwt-rpc'||s.tenant!==api.tenant||s.clientId!==target.clientId||s.enrollmentId!==target.enrollmentId||s.providerId!==providerId||s.enrollmentType!==type||parseRestInstant(s.projectStartDate)!==parseRestInstant(at)||!Array.isArray(s.members)||s.members.filter(m=>m.clientId===target.clientId&&m.enrollmentId===target.enrollmentId).length!==1)fail('entry correction enrollment context mismatch');
+    if(standardCorrection){
+     // The scoped assessment reader identifies an Entry by program, type and start time.
+     const list=await listEnrollments(input.clientId,operation.attempted);
+     const matching=list.filter(row=>row.enrollmentProvider===providerId&&row.type===type&&parseRestInstant(row.projectStartDate)===parseRestInstant(at));
+     if(matching.length!==1||matching[0].enrollmentId!==target.enrollmentId)fail('Entry assessment scope does not identify a unique enrollment',{code:'ENTRY_REPLACEMENT_CONFLICT'});
+    }
     const exits=s.exits?.filter(e=>e.clientId===target.clientId&&e.enrollmentId===target.enrollmentId);
     if(exits?.length!==1||exits[0].projectExitDate!==null||!Array.isArray(s.reviews)||s.reviews.length)fail('entry correction requires an open enrollment without reviews');
    };
@@ -108,22 +117,12 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,dis
    if((input.clear??[]).includes('HUD_RACEETHNICITY'))fail('Race and Ethnicity must use an explicit category or missing-answer state');
    if(checksRace&&record&&record.before.scalars.HUD_RACEETHNICITY?.categoryText===undefined)fail('legacy race correction requires explicit repair and reconciliation');
    if(checksRace&&parseRestInstant(at)>Date.now())fail('future Race and Ethnicity cannot be verified in Summary');
-   const snapshot=async()=>{
-    const raw=await readQuestions(input.clientId,code,readAt),current=await readQuestions(input.clientId,code,new Date(Math.max(Date.now(),parseRestInstant(readAt))).toISOString());
-    const scalars={},rows={};
-    for(const q of definition.questions){
-     if(['blank','label'].includes(q.questionType))continue;
-     if(q.questionType!=='sub_assessment'){
-      const actual=raw.find(r=>r.virt_field_name===q.fieldName);if(!actual)fail('correction scalar read missing');
-      const date=actual.date_effective?parseRestInstant(actual.date_effective):null;if(date!==null&&!Number.isFinite(date))fail('invalid correction effective date');
-      scalars[q.fieldName]={type:q.questionType,value:value(q.questionType,actual.answer_value),date};
-      if(checksRace&&q.fieldName==='HUD_RACEETHNICITY'){
-       const stored=await readRaceAnswer(enrollmentSession,api.tenant,{clientId:input.clientId,questionId:q.questionId},at);
-       scalars[q.fieldName].categoryText=stored?.categoryText??null;
-      }
-      continue;
-     }
-     const parent=current.find(r=>r.virt_field_name===q.fieldName);if(!parent||!Array.isArray(parent.sub_assessment_answer_list??[]))fail('correction subassessment read missing');
+   const path={clientId:input.clientId,assessmentCode:code};
+   const normalizeRows=questions=>{
+    if(questions.some(q=>!object(q)||q.client_id!=null&&q.client_id!==target.clientId))fail('row correction read returned another client',{code:'ENTRY_REPLACEMENT_CONFLICT'});
+    const rows={};
+    for(const q of definition.questions.filter(q=>q.questionType==='sub_assessment')){
+     const parents=questions.filter(r=>r?.virt_field_name===q.fieldName),parent=parents[0];if(parents.length!==1||parent.question_type!=='sub_assessment'||parent.question_id!=null&&parent.question_id!==q.questionId||!Array.isArray(parent.sub_assessment_answer_list??[]))fail('correction subassessment read missing');
      rows[q.fieldName]={};
      for(const row of parent.sub_assessment_answer_list??[]){
       if(!positive(row.recordset_id)||Object.hasOwn(rows[q.fieldName],row.recordset_id)||!Array.isArray(row.sub_assessment_list))fail('ambiguous correction row');
@@ -137,16 +136,33 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,dis
       rows[q.fieldName][row.recordset_id]=cells;
      }
     }
-    return {raw,scalars,rows};
+    return rows;
+   };
+   const otherRowViews=datedQuestions=>readReplacementViews({api,path,at,readAt,providerName:discovered.provider.providerName,type,normalizeRows,datedQuestions});
+   const snapshot=async()=>{
+    const raw=await readQuestions(input.clientId,code,readAt),current=await readQuestions(input.clientId,code,new Date(Math.max(Date.now(),parseRestInstant(readAt))).toISOString());
+    const scalars={};
+    for(const q of definition.questions){
+     if(['label','blank','sub_assessment'].includes(q.questionType))continue;
+      const actual=raw.find(r=>r.virt_field_name===q.fieldName);if(!actual)fail('correction scalar read missing');
+      const date=actual.date_effective?parseRestInstant(actual.date_effective):null;if(date!==null&&!Number.isFinite(date))fail('invalid correction effective date');
+      scalars[q.fieldName]={type:q.questionType,value:value(q.questionType,actual.answer_value),date};
+      if(checksRace&&q.fieldName==='HUD_RACEETHNICITY'){
+       const stored=await readRaceAnswer(enrollmentSession,api.tenant,{clientId:input.clientId,questionId:q.questionId},at);
+       scalars[q.fieldName].categoryText=stored?.categoryText??null;
+      }
+    }
+    return {raw,scalars,rows:normalizeRows(current)};
    };
    const observed=await snapshot();
    if(resolving){
     if(record.stage!=='pending'||!Object.values(record.steps).some(s=>s.state==='attempted'))fail('attempted correction required for resolution');
     const unchanged=state=>canonical({scalars:state.scalars,rows:state.rows})===canonical(record.before);
-    if(!unchanged(observed))fail('correction state differs from its pre-write snapshot; non-application cannot be resolved');
+    const unchangedViews=async()=>!record.rowBaselines||canonical(await otherRowViews())===canonical(record.rowBaselines);
+    if(!unchanged(observed)||!await unchangedViews())fail('correction state differs from its pre-write snapshot; non-application cannot be resolved');
     const evidence={clientId:input.clientId,enrollmentId:entry.enrollmentId,enrollmentKey:input.enrollmentKey,key:input.key,effectiveDate:at,matchesBefore:true,steps:Object.entries(record.steps).map(([name,s])=>({name,state:s.state,...(s.failure?{failure:correctionFailureDetails(s.failure)}:{})}))};
     if(await confirmNotApplied(evidence)!==true)fail('independent non-application confirmation required');
-    await verifyEnrollment();if(!unchanged(await snapshot()))fail('correction state changed during resolution');
+    await verifyEnrollment();if(!unchanged(await snapshot())||!await unchangedViews())fail('correction state changed during resolution');
     record.resolution={kind:'not-applied',evidenceReference:input.evidenceReference,resolvedAt:new Date().toISOString()};record.stage='rejected';
     await store.write(scope(input.clientId),structuredClone(records));
     return {key:input.key,enrollmentKey:input.enrollmentKey,clientId:input.clientId,outcome:'rejected',resolution:structuredClone(record.resolution)};
@@ -158,13 +174,28 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,dis
     for(const [parent,group]of Object.entries(entry.correctedRows??{}))for(const [id,cells]of Object.entries(group))for(const q of Object.values(cells))if(state.rows[parent]?.[id]?.[q.virt_field_name]?.value!==value(q.question_type,q.answer_value))fail('verified row correction changed');
    };
    const result=outcome=>({key:input.key,enrollmentKey:input.enrollmentKey,outcome,clientId:input.clientId,enrollmentId:entry.enrollmentId,assessmentCode:code,effectiveDate:at,recordsetIds:structuredClone(entry.rows)});
-   if(record?.stage==='verified'){readOverrides(observed);return result('already-present');}
-   if(!record){
+   const priorReplacements=records.filter(r=>r.kind==='correction'&&r.stage==='verified'&&r.enrollmentKey===entry.key&&r.rowWriteMode==='standard').flatMap(r=>r.rowPlans);
+   const verifyBindings=async()=>{
     readOverrides(observed);
+    if(!priorReplacements.length)return;
+    const views=await otherRowViews(observed.raw);
+    for(const group of [observed.rows,views.dated,views.scoped]){
+     for(const plan of priorReplacements){
+      const active=entry.rows[plan.key],rows=group[plan.parentField];
+      if(!rows?.[active]||(!plan.unchanged&&rows[plan.id])||canonical(rows[active])!==canonical(observed.rows[plan.parentField][active]))fail('verified replacement row binding changed',{code:'ENTRY_REPLACEMENT_CONFLICT'});
+     }
+    }
+   };
+   if(record?.stage==='verified'){await verifyBindings();return result('already-present');}
+   if(!record){
+    await verifyBindings();
     const answers=input.answers??{},clear=input.clear??[];
     const scalarBody=encode(definition.questions,answers,clear,'standalone',operationWriteLabel),scalarExpected=expected(definition.questions,scalarBody,answers);
-    // The standard endpoint requires every mandatory scalar, even if this patch leaves it unchanged.
-    if(scalarBody.length)for(const q of definition.questions.filter(q=>q.mandatory&&!['label','blank','sub_assessment'].includes(q.questionType)&&!scalarBody.some(c=>c.virt_field_name===q.fieldName))){
+    const hasScalarPatch=scalarBody.length>0;
+    const mandatoryFields=new Set(definition.questions.filter(q=>q.mandatory).map(q=>q.fieldName));
+    const requiredRowBody=scalarBody.filter(q=>mandatoryFields.has(q.virt_field_name));
+    // Both standard endpoints require the mandatory scalars on every submission.
+    if(hasScalarPatch||standardCorrection)for(const q of definition.questions.filter(q=>q.mandatory&&!['label','blank','sub_assessment'].includes(q.questionType)&&!scalarBody.some(c=>c.virt_field_name===q.fieldName))){
      if(q.fieldName==='SVPPROFDOB'||!scalarTypes.has(q.questionType))fail('unsupported mandatory correction field');
      const prior=observed.raw.find(r=>r.virt_field_name===q.fieldName);
      if(prior?.answer_value===null||prior?.answer_value===undefined||prior?.answer_value==='')fail('mandatory correction field requires an explicit answer or clear');
@@ -174,8 +205,12 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,dis
       if(!label)fail('mandatory correction lookup label unavailable');
       body=[{question_id:q.questionId,question_type:q.questionType,virt_field_name:q.fieldName,answer_value:label}];
      }else body=encodeAnswers([q],{[q.fieldName]:{value:prior.answer_value}},{endpoint:'standalone',writeLabel:operationWriteLabel});
-     if(body.length!==1)fail('mandatory correction field could not be encoded');scalarBody.push(body[0]);
-     scalarExpected.push({...body[0],answer_value:prior.answer_value});
+     if(body.length!==1)fail('mandatory correction field could not be encoded');
+     requiredRowBody.push(body[0]);
+     if(hasScalarPatch){
+      scalarBody.push(body[0]);
+      scalarExpected.push({...body[0],answer_value:prior.answer_value});
+     }
     }
     const rowPlans=[],ids=new Set();
     for(const patch of input.subassessments??[]){
@@ -183,24 +218,68 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,dis
      const id=entry.rows[patch.key],parent=definition.questions.find(q=>q.fieldName===patch.parentField&&q.questionType==='sub_assessment');
      if(!positive(id)||ids.has(id)||!parent||!observed.rows[parent.fieldName]?.[id]||entry.rowParents?.[patch.key]&&entry.rowParents[patch.key]!==patch.parentField)fail('correction requires an existing entry row key and matching parent');ids.add(id);
      const cells=encode(parent.children,patch.answers??{},patch.clear??[],'mobile',operationWriteLabel);if(!cells.length)fail('empty row correction');
-     rowPlans.push({id,parentField:parent.fieldName,questionId:parent.questionId,cells});
+     rowPlans.push({key:patch.key,id,parentField:parent.fieldName,questionId:parent.questionId,cells});
     }
-    if(rowPlans.length&&rowWriteMode!=='mobile-in-place'){
-     throw makeError("editing an existing entry row requires rowWriteMode: 'mobile-in-place' because mobile writes can limit visibility to the writing provider",{code:'WORKFLOW_CONFIGURATION_INVALID',fields:['rowWriteMode']});
+    let rowBaselines;
+    if(standardCorrection){
+     if(typeof verifyReplacementVisibility!=='function')throw makeError('a provider visibility reader is required for standard row replacement',{code:'WORKFLOW_CONFIGURATION_INVALID',fields:['verifyReplacementVisibility']});
+     if(typeof api.enrollments?.updateEntryAssessment!=='function'||typeof api.enrollments?.getAssessment!=='function'||typeof api.assessmentsMobile?.getAnswers!=='function'||typeof api.assessmentsMobile?.addAnswer!=='function')fail('enrollment assessment and mobile deactivation operations required',{code:'WORKFLOW_CONFIGURATION_INVALID'});
+     rowBaselines=await otherRowViews(observed.raw);
+     for(const plan of rowPlans){
+      const parent=definition.questions.find(q=>q.fieldName===plan.parentField);
+      const original=observed.rows[plan.parentField][plan.id];
+      for(const view of Object.values(rowBaselines)){
+       if(canonical(view[plan.parentField]?.[plan.id])!==canonical(original))fail('selected Entry row differs across current, dated or enrollment reads',{code:'ENTRY_REPLACEMENT_CONFLICT'});
+      }
+      plan.expectedRow=structuredClone(original);
+      for(const cell of plan.cells)plan.expectedRow[cell.virt_field_name]={type:cell.question_type,value:value(cell.question_type,cell.answer_value)};
+      if(canonical(plan.expectedRow)===canonical(original)){
+       plan.unchanged=true;
+       continue;
+      }
+      const answers={};
+      for(const child of parent.children){
+       const stored=plan.expectedRow[child.fieldName];
+       if(!stored)continue;
+       if(stored.value===null){
+        if(child.mandatory)fail('mandatory replacement row cell is blank',{code:'ENTRY_REPLACEMENT_CONFLICT'});
+        continue;
+       }
+       if(child.questionType==='lookup'){
+        const options=child.options.filter(option=>String(option.id)===stored.value);
+        if(options.length!==1)fail('stored replacement lookup is not in the Entry definition',{code:'ENTRY_REPLACEMENT_CONFLICT'});
+        const {code,name}=options[0];
+        answers[child.fieldName]={option:code==null?{name}:{code,name}};
+       }else answers[child.fieldName]={value:child.questionType==='date'?new Date(stored.value).toISOString():stored.value};
+      }
+      plan.body=encodeNewSubassessmentRow(parent,answers,{endpoint:'enrollment',writeLabel:operationWriteLabel});
+     }
     }
     if(!scalarBody.length&&!rowPlans.length)fail('empty entry correction');
-    record={version:1,key:input.key,kind:'correction',enrollmentKey:input.enrollmentKey,intentHash,schemaHash,...(discovered.schemaRevision?{formSnapshot:discovered}:{}),context:structuredClone(entry.context),enrollmentId:entry.enrollmentId,assessmentCode:code,stage:'pending',steps:{},rows:structuredClone(entry.rows),before:{scalars:observed.scalars,rows:observed.rows},scalarBody,scalarExpected,rowPlans};records.push(record);
+    record={version:1,key:input.key,kind:'correction',enrollmentKey:input.enrollmentKey,intentHash,schemaHash,...(discovered.schemaRevision?{formSnapshot:discovered}:{}),context:structuredClone(entry.context),enrollmentId:entry.enrollmentId,assessmentCode:code,stage:'pending',steps:{},rows:structuredClone(entry.rows),before:{scalars:observed.scalars,rows:observed.rows},scalarBody,scalarExpected,rowPlans,...(standardCorrection?{rowWriteMode:'standard',rowBaselines,requiredRowBody}:{})};records.push(record);
    }
    const persist=()=>store.write(scope(input.clientId),structuredClone(records));await persist();
-   const inspect=async(candidate,complete=false)=>{
-    const state=await snapshot(),want=structuredClone(record.before);
+   const scalarsMatch=(state,candidate,complete)=>{
+    const want=structuredClone(record.before.scalars);
     if(complete||candidate==='scalars'||record.steps.scalars?.state==='verified')for(const q of record.scalarExpected){
-     want.scalars[q.virt_field_name]={type:q.question_type,value:value(q.question_type,q.answer_value),date:parseRestInstant(at)};
-     if(checksRace&&q.virt_field_name==='HUD_RACEETHNICITY')want.scalars[q.virt_field_name].categoryText=raceCategoryText(raceQuestion.options.find(o=>String(o.id)===String(q.answer_value)));
+     want[q.virt_field_name]={type:q.question_type,value:value(q.question_type,q.answer_value),date:parseRestInstant(at)};
+     if(checksRace&&q.virt_field_name==='HUD_RACEETHNICITY')want[q.virt_field_name].categoryText=raceCategoryText(raceQuestion.options.find(o=>String(o.id)===String(q.answer_value)));
     }
-    for(const plan of record.rowPlans)if(complete||candidate==='row:'+plan.id||record.steps['row:'+plan.id]?.state==='verified')for(const q of plan.cells)want.rows[plan.parentField][plan.id][q.virt_field_name]={type:q.question_type,value:value(q.question_type,q.answer_value)};
-    const scalarsMatch=Object.keys(state.scalars).length===Object.keys(want.scalars).length&&Object.entries(want.scalars).every(([field,e])=>{const a=state.scalars[field];return a&&a.type===e.type&&a.value===e.value&&(e.value===null||a.date===e.date)&&(!Object.hasOwn(e,'categoryText')||a.categoryText===e.categoryText);});
-    return scalarsMatch&&canonical(state.rows)===canonical(want.rows);
+    return Object.entries(want).every(([field,e])=>{
+     const a=state.scalars[field];
+     const carried=record.requiredRowBody?.some(q=>q.virt_field_name===field)&&record.rowPlans.some(p=>record.steps['append:'+p.id]);
+     return a&&a.type===e.type&&a.value===e.value&&(e.value===null||a.date===e.date||carried&&a.date===parseRestInstant(at))&&(!Object.hasOwn(e,'categoryText')||a.categoryText===e.categoryText);
+    });
+   };
+   const replacing=record.rowWriteMode==='standard';
+   const inspect=async(candidate,complete=false)=>{
+    const state=await snapshot();
+    if(!scalarsMatch(state,candidate,complete))return false;
+    // A pending replacement has its own per-view checks, including both IDs between writes.
+    if(replacing)return canonical(state.rows)===canonical(record.before.rows)||record.rowPlans.some(p=>record.steps['append:'+p.id]);
+    const rows=structuredClone(record.before.rows);
+    for(const plan of record.rowPlans)if(complete||candidate==='row:'+plan.id||record.steps['row:'+plan.id]?.state==='verified')for(const q of plan.cells)rows[plan.parentField][plan.id][q.virt_field_name]={type:q.question_type,value:value(q.question_type,q.answer_value)};
+    return canonical(state.rows)===canonical(rows);
    };
    const step=async(name,submit)=>{
     const uncertain=cause=>makeError('uncertain entry correction requires reconciliation',{step:name,code:'ENTRY_CORRECTION_UNCERTAIN',status:record.steps[name]?.failure?.status,...(cause===undefined?{}:{cause})});
@@ -220,10 +299,38 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,dis
     record.steps[name]={state:'verified'};await persist();
    };
    if(record.scalarBody.length)await step('scalars',()=>api.assessments.create({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:at},body:record.scalarBody}));
-   for(const plan of record.rowPlans)await step('row:'+plan.id,()=>api.assessmentsMobile.addAnswer({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:at},body:[{question_id:plan.questionId,question_type:'sub_assessment',virt_field_name:plan.parentField,answer_value:'',subAssessmentQuestionAnswers:[{recordset_id:plan.id,isDeleted:false,subAssessments:plan.cells}]}]}));
+   if(replacing){
+    const readViews=async()=>{
+     const current=await snapshot();
+     if(!scalarsMatch(current,null,true))fail('Entry scalar answers changed during row replacement',{code:'ENTRY_REPLACEMENT_CONFLICT'});
+     return {current:current.rows,...await otherRowViews(current.raw)};
+    };
+    await applyEntryRowReplacements({api,path,target,at,providerId,type,record,verifyReplacementVisibility,readViews,persist,verifyEnrollment,
+     ensureCurrent:()=>{if(frozen)changed(currentForms);},markAttempted:()=>{operation.attempted=true;},makeError,failureDetails:correctionFailureDetails});
+   }else for(const plan of record.rowPlans)await step('row:'+plan.id,()=>api.assessmentsMobile.addAnswer({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:at},body:[{question_id:plan.questionId,question_type:'sub_assessment',virt_field_name:plan.parentField,answer_value:'',subAssessmentQuestionAnswers:[{recordset_id:plan.id,isDeleted:false,subAssessments:plan.cells}]}]}));
    if(!await inspect(null,true))fail('entry correction did not verify');await verifyEnrollment();
    entry.correctedScalars??={};for(const q of record.scalarExpected)entry.correctedScalars[q.virt_field_name]=q;
-   entry.correctedRows??={};for(const plan of record.rowPlans){entry.correctedRows[plan.parentField]??={};entry.correctedRows[plan.parentField][plan.id]??={};for(const q of plan.cells)entry.correctedRows[plan.parentField][plan.id][q.virt_field_name]=q;}
+   entry.correctedRows??={};
+   for(const plan of record.rowPlans){
+    const group=entry.correctedRows[plan.parentField]??={};
+    if(replacing&&!plan.unchanged){
+     const id=plan.replacementId;
+     if(!positive(id))fail('replacement row ID was not verified',{code:'WORKFLOW_JOURNAL_INVALID'});
+     entry.rows[plan.key]=id;
+     delete group[plan.id];
+     group[id]=Object.fromEntries(Object.entries(plan.expectedRow).map(([field,cell])=>[field,{
+      virt_field_name:field,question_type:cell.type,answer_value:cell.value===null?'':cell.type==='date'?new Date(cell.value).toISOString():String(cell.value),
+     }]));
+     for(const name of ['standardRows','rows']){
+      const receipt=entry.steps[name]?.value;
+      if(receipt?.[plan.key]===plan.id)receipt[plan.key]=id;
+     }
+    }else{
+     group[plan.id]??={};
+     for(const q of plan.cells)group[plan.id][q.virt_field_name]=q;
+    }
+   }
+   record.rows=structuredClone(entry.rows);
    record.stage='verified';await persist();return result('verified');
   }).catch(async error=>{
    if(refreshOnDrift)await refreshOnDrift(error);

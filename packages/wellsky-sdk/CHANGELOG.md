@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Track standard Entry row replacements by their original logical key. Verify provider visibility before deactivating the old row and return the active recordset ID on replay (#32).
+- Read back Interim Review dates and displayed clock options after participant selection for individual and household reviews (#33).
+
 ## 0.17.0 - 2026-12-03
 
 - Add client creation and profile options for matching, approved name and alias corrections, and recovery after a missing creation receipt. [Client creation](docs/durable-records.md#map-a-source-person-to-a-client) · [Profile updates](docs/profiles.md#client-record-fields-and-sex)

@@ -2,13 +2,13 @@ import {
  createEnrollmentWorkflow,
  type EnrollmentWorkflowOptions,
  type EntryCorrectionInput,
-  type ResolveEntryCorrectionInput,
+ type ResolveEntryCorrectionInput,
 } from '@choiceapps/communityservices-sdk/browser';
 
 /** The application supplies explicit answers, clears and original row keys.
- * For a new row edit, pass rowWriteMode: 'mobile-in-place' on the correction
- * only when the writing provider's visibility restriction is acceptable.
- * Dependencies include enrollmentSession and a verified writeLabel resolver.
+ * For row patches, dependencies.verifyReplacementVisibility reads the newly
+ * assigned ID using the intended provider's access before deactivation.
+ * The receipt maps each original logical key to its active recordset ID.
  * Reuse the original entry store; input.key identifies this correction, while
  * input.enrollmentKey identifies the existing createEnrollment operation. */
 export async function correctOriginalEntry(dependencies:EnrollmentWorkflowOptions,input:EntryCorrectionInput){
