@@ -119,12 +119,7 @@ export async function applyEntryRowReplacements({api, path, target, at, provider
         if (record.steps[deactivate]?.state === 'verified') continue;
         if (!record.steps[deactivate]) {
             await checkBaseline();
-            if (typeof verifyReplacementVisibility !== 'function') {
-                throw makeError('a provider visibility reader is required for standard row replacement', {
-                    code: 'WORKFLOW_CONFIGURATION_INVALID', fields: ['verifyReplacementVisibility'],
-                });
-            }
-            if (await verifyReplacementVisibility({...target, providerId, assessmentCode: record.assessmentCode, parentField: plan.parentField,
+            if (verifyReplacementVisibility && await verifyReplacementVisibility({...target, providerId, assessmentCode: record.assessmentCode, parentField: plan.parentField,
                 originalRecordsetId: plan.id, replacementRecordsetId: plan.replacementId}) !== true) {
                 throw makeError('replacement visibility has not been verified for the intended provider', {
                     code: 'ENTRY_REPLACEMENT_VISIBILITY_UNVERIFIED', step: deactivate,

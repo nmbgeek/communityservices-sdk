@@ -84,7 +84,7 @@ function compile(definition, fields, input, entryDate, tenant, writeLabel) {
 }
 
 // A standard write appends the replacement. Persist each attempt before sending it.
-// The original is deactivated only after a fresh read under the intended provider.
+// Recheck the saved replacement and its neighbors before deactivating the original.
 async function replaceResult({api, input, fields, parent, index, writeLabel, verifyReplacementVisibility, entry, intentHash, cells, read, rows, persistJournal}) {
     const path = {clientId: input.clientId, assessmentCode: input.assessmentCode};
     const request = {path, query: {dateEffective: input.resultDate}};
@@ -136,9 +136,8 @@ async function replaceResult({api, input, fields, parent, index, writeLabel, ver
     };
     const replacement = await inspect(rows);
     if (update.replacementId === undefined) {
-        const visible = await verifyReplacementVisibility({clientId: input.clientId, assessmentCode: input.assessmentCode,
-            originalRecordsetId: original.id, replacementRecordsetId: replacement.id});
-        if (visible !== true) fail('result-replacement-visibility-unverified');
+        if (verifyReplacementVisibility && await verifyReplacementVisibility({clientId: input.clientId, assessmentCode: input.assessmentCode,
+            originalRecordsetId: original.id, replacementRecordsetId: replacement.id}) !== true) fail('result-replacement-visibility-unverified');
         const parents = toItems(await api.assessmentsMobile.getAnswers({path})).filter(q => q.virt_field_name === fields.parentField);
         if (parents.length !== 1 || parents[0].question_id !== parent.questionId || parents[0].question_type !== 'sub_assessment' ||
             parents[0].sub_assessment_answer_list?.filter(row => row.recordset_id === original.id).length !== 1) fail('original-event-not-visible');
@@ -167,6 +166,7 @@ async function replaceResult({api, input, fields, parent, index, writeLabel, ver
 export function createCoordinatedEntryEventRecorder({api, store, fields: mapping, writeLabel, enrollmentSession, resultWrites = 'standard', verifyReplacementVisibility}) {
     if (!store?.withLock || !store?.read || !store?.write || typeof api?.assessments?.create !== 'function') fail('api-and-store-required');
     if (!['standard', 'mobile'].includes(resultWrites)) fail('invalid-result-writer');
+    if (verifyReplacementVisibility !== undefined && typeof verifyReplacementVisibility !== 'function') fail('invalid-replacement-visibility-verifier');
     if (typeof writeLabel !== 'function') fail('write-label-required');
     exactFields(mapping, roles);
     const fields = structuredClone(mapping);
@@ -238,7 +238,7 @@ export function createCoordinatedEntryEventRecorder({api, store, fields: mapping
             }
             if (typeof api.assessmentsMobile?.addAnswer !== 'function') fail('api-and-store-required');
             if (replacing || resultWrites === 'standard') {
-                if (typeof verifyReplacementVisibility !== 'function' || typeof api.assessmentsMobile.getAnswers !== 'function') fail('result-replacement-verifier-required');
+                if (typeof api.assessmentsMobile.getAnswers !== 'function') fail('api-and-store-required');
                 if (definition.questions.some(q => q.mandatory && !['label', 'blank'].includes(q.questionType))) fail('instrument-has-mandatory-questions');
                 return replaceResult({api, input, fields, parent, index, writeLabel, verifyReplacementVisibility, entry, intentHash, cells,
                     read, rows, persistJournal: () => store.write(scope, structuredClone(entries))});

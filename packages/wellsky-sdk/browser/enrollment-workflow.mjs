@@ -169,6 +169,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
  };
  if(typeof discovery?.getProviderAssessments!=='function'||typeof helpers?.createInterimUpdate!=='function'||!store)fail('REST API, discovery, enrollment helpers and durable store required');
  if(requestedYesNoWrites!==undefined&&!['mobile','standard'].includes(requestedYesNoWrites))fail('invalid yesNoWrites option',{code:'WORKFLOW_CONFIGURATION_INVALID'});
+ if(verifyReplacementVisibility!==undefined&&typeof verifyReplacementVisibility!=='function')fail('verifyReplacementVisibility must be a function',{code:'WORKFLOW_CONFIGURATION_INVALID',fields:['verifyReplacementVisibility']});
  if(standardAssessmentWrites!==undefined&&typeof standardAssessmentWrites!=='boolean')fail('invalid standardAssessmentWrites option',{code:'WORKFLOW_CONFIGURATION_INVALID'});
  if(standardSubassessmentFields!==undefined&&(!Array.isArray(standardSubassessmentFields)||standardSubassessmentFields.some(field=>typeof field!=='string'||!field)))fail('invalid standard subassessment fields',{code:'WORKFLOW_CONFIGURATION_INVALID'});
  if(standardAssessmentWrites===true&&requestedYesNoWrites==='mobile')fail('standard assessment answers require standard yes/no writes',{code:'WORKFLOW_CONFIGURATION_INVALID'});

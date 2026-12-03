@@ -77,7 +77,7 @@ export function createCoordinatedEntryEventRecorder(options: {
     writeLabel: NonNullable<EncodingOptions['writeLabel']>;
     /** Standard replaces a verified event and deactivates the old row. Mobile explicitly selects the legacy in-place result write. */
     resultWrites?: 'standard' | 'mobile';
-    /** Read the replacement using the intended provider's access and return true only if its answers are visible. */
+    /** Optional additional provider access check. When supplied, it must return true before deactivation. */
     verifyReplacementVisibility?: (target: {clientId: number; assessmentCode: string; originalRecordsetId: number; replacementRecordsetId: number}) => Promise<boolean>;
     /** Read the enrollment through this GWT reader instead of REST, which fails for grouped
      * (household) enrollments. Use the reader `openEnrollmentSession` returns. */

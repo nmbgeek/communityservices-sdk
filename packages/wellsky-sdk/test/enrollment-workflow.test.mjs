@@ -329,7 +329,7 @@ function installStandardRowWriter(f) {
 
 function rowReplacementFixture(){
  const f=exitFixture(),{bodies,save}=installStandardRowWriter(f);
- const appends=[],deactivations=[],visibility=[];
+ const appends=[],deactivations=[];
  const entry=entryInput();
  entry.assessment.subassessments[0]=row('a','A',entryDate,'YES');
  f.metadata.find(q=>q.fieldName==='TOTAL').mandatory=true;
@@ -369,12 +369,11 @@ function rowReplacementFixture(){
   f.rows.splice(index,1);
  };
  const workflow=(options={})=>f.workflow({
-  standardAssessmentWrites:true,writeLabel:(_q,o)=>o.name,
-  verifyReplacementVisibility:async evidence=>{visibility.push(evidence);return true;},...options,
+  standardAssessmentWrites:true,writeLabel:(_q,o)=>o.name,...options,
  });
  const correction={key:'row-correction',clientId:1,enrollmentKey:entry.key,
   subassessments:[{key:'a',parentField:'ROWS',answers:{TYPE:{option:{code:'B'}}}}]};
- return {...f,workflow,entry,correction,target,appends,deactivations,visibility,standardBodies:bodies};
+ return {...f,workflow,entry,correction,target,appends,deactivations,standardBodies:bodies};
 }
 
 test('standard Entry row replacement persists the active ID across corrections and original Entry replay',async()=>{
@@ -385,7 +384,6 @@ test('standard Entry row replacement persists the active ID across corrections a
  assert.notEqual(replacement,initial.a);
  assert.deepEqual(first.recordsetIds,{a:replacement,b:initial.b});
  assert.deepEqual(f.deactivations,[initial.a]);
- assert.deepEqual(f.visibility,[{...f.target,originalRecordsetId:initial.a,replacementRecordsetId:replacement}]);
  const stored=Object.fromEntries(f.rows.find(r=>r.recordset_id===replacement).sub_assessment_list.map(c=>[c.virt_field_name,c.answer_value]));
  assert.equal(stored.TYPE,'12');
  assert.equal(stored.RECEIVING,'22');
@@ -437,10 +435,12 @@ test('standard Entry row replacement follows a registered key when the original 
  assert.deepEqual(f.deactivations,[created.recordsetIds.a]);
 });
 
-test('standard Entry row replacement preserves the original until an intended provider confirms visibility',async()=>{
+test('an optional Entry visibility check can hold deactivation and the same key resumes without a second append',async()=>{
  const f=rowReplacementFixture(),created=await f.workflow().createEnrollment(f.entry);
- const blocked=f.workflow({verifyReplacementVisibility:async()=>false});
- await assert.rejects(blocked.correctEntry(f.correction));
+ const checks=[];
+ const blocked=f.workflow({verifyReplacementVisibility:async target=>{checks.push(target);return false;}});
+ await assert.rejects(blocked.correctEntry(f.correction),{code:'ENTRY_REPLACEMENT_VISIBILITY_UNVERIFIED'});
+ assert.deepEqual(checks,[{...f.target,originalRecordsetId:created.recordsetIds.a,replacementRecordsetId:f.rows.at(-1).recordset_id}]);
  assert.equal(f.appends.length,1);
  assert.deepEqual(f.deactivations,[]);
  assert.equal((await blocked.getStatus({clientId:1,key:f.entry.key})).recordsetIds.a,created.recordsetIds.a);
@@ -546,17 +546,9 @@ test('a standard mixed Entry correction sends each optional scalar once and carr
  assert.equal(f.appends.length,1);
 });
 
-test('a standard Entry row correction requires a visibility verifier before any row or scalar writes',async()=>{
- const f=rowReplacementFixture();await f.workflow().createEnrollment(f.entry);
- const workflow=f.workflow({verifyReplacementVisibility:undefined});
- const input={...f.correction,answers:{TOTAL:{value:12}}},before=structuredClone(f.counts);
- for(const request of [input,{...input,rowWriteMode:'standard'}]){
-  await assert.rejects(workflow.correctEntry(request),e=>e.code==='WORKFLOW_CONFIGURATION_INVALID'&&e.committed===false&&e.fields.includes('verifyReplacementVisibility'));
-  assert.equal(await workflow.getStatus({clientId:1,key:input.key}),null);
-  assert.deepEqual(f.counts,before);
-  assert.deepEqual(f.appends,[]);
-  assert.deepEqual(f.deactivations,[]);
- }
+test('a malformed optional Entry visibility check fails during configuration',()=>{
+ const f=rowReplacementFixture();
+ assert.throws(()=>f.workflow({verifyReplacementVisibility:true}),e=>e.code==='WORKFLOW_CONFIGURATION_INVALID'&&e.fields.includes('verifyReplacementVisibility'));
 });
 
 test('a verified mobile Entry row correction can be replayed without opting in to another mobile write',async()=>{
