@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 - 2026-12-03
 
-- Add client creation and profile options for matching, approved name and alias corrections, and recovery after a missing creation receipt.
-- Support a verified DOB backfill on a historical Entry, calendar-date exit confirmation, and narrowly scoped recovery of rejected assessment writes and unsubmitted Interim Reviews.
-- Add household journal and peer lookups, prefer an exact active roster during reuse, and expose redacted browser session diagnostics.
+- Add client creation and profile options for matching, approved name and alias corrections, and recovery after a missing creation receipt. [Client creation](docs/durable-records.md#map-a-source-person-to-a-client) · [Profile updates](docs/profiles.md#client-record-fields-and-sex)
+- Support a verified DOB backfill on a historical Entry and confirmation of an exit by its displayed calendar date. [Historical DOB](docs/profiles.md#backdated-entry-with-a-later-dob) · [Exit reopening](docs/enrollments.md#delete-an-exit-and-reopen-enrollments)
+- Recover a confirmed Entry answer rejection after checking the saved enrollment and blank answers. Replan a standalone Interim Review when both journals and the enrollment show it was never submitted. [Entry recovery](docs/enrollments.md#recover-a-rejected-entry-answer-submission) · [Interim recovery](docs/enrollments.md#replan-an-unsubmitted-standalone-interim-review)
+- Add household journal and peer lookups, prefer an exact active roster during reuse, and expose redacted browser session diagnostics. [Household reuse](docs/durable-records.md#reuse-a-household-for-coordinated-entry) · [Browser diagnostics](docs/browser-session.md#reauthentication-and-interrupted-writes)
 
 ## 0.16.0 - 2026-12-03
 

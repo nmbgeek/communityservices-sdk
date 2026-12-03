@@ -18,6 +18,8 @@ Then read [REST configuration](rest-client.md) for authentication and tenant con
 
 | Task | Guide | Example or contract |
 | --- | --- | --- |
+| Resume a rejected Entry write or an unsubmitted Interim Review | [Entry recovery](enrollments.md#recover-a-rejected-entry-answer-submission) · [Interim recovery](enrollments.md#replan-an-unsubmitted-standalone-interim-review) | Original enrollment, operation key, and journal evidence |
+| Replace an existing assessment row and preserve provider visibility | [Standard replacement and mobile deactivation](assessments.md#replace-a-row-when-provider-visibility-matters) | Verify the replacement ID and sharing before deactivating the original |
 | Create clients, manage households, and journal case plans | [Durable records](durable-records.md) | [Creation, membership, notes and recovery](../examples/durable-records.mts) |
 | Read clients, page results, or run generic bulk calls | [REST client](rest-client.md) | [REST usage](../examples/usage.ts) |
 | Inspect questions, resolve picklists, or encode answers | [Assessments](assessments.md) | [Program discovery](../examples/program-discovery.ts) |

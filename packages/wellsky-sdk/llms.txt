@@ -4,6 +4,7 @@
 
 - [Agent guide](AGENTS.md): integration invariants, source navigation, verification.
 - [Documentation index](docs/README.md): task-oriented navigation.
+- [Entry answer and Interim Review recovery](docs/enrollments.md#recover-a-rejected-entry-answer-submission) covers confirmed write rejections and unsubmitted reviews.
 - [Using the SDK](docs/using-the-sdk.md): installation, credentials, REST and browser reads, durable workflows, and recovery.
 - [Quickstart](docs/getting-started.md): executable offline read.
 - [Capabilities](docs/capabilities.md): REST coverage versus verified workflows and limitations.
