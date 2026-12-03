@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.0 - 2026-12-03
+
+- Use standard assessment writes by default for enrollment responses and new subassessment rows. Current Living Situation writes include the supported blank child fields and required top-level answers. Existing journals resume on their original route (#26, #27).
+- Record a later Coordinated Entry referral result by writing a standard replacement, verifying its visibility under the intended provider, and deactivating the original by ID. In-place mobile row corrections and end-date edits now require an explicit choice (#31).
+- Add `households.includeMembers` for mixed batches of first-time and returning members. Rejoins preserve the original membership periods and support a CE Entry earlier on the rejoin date (#28).
+- Support opt-in concurrent CE member enrollments. The SDK pins the target enrollment ID, checks the role on each dated Entry, and identifies competing enrollments when answers conflict at the same instant (#29).
+- Add `createBusinessObjectsInbox` to list delivered report titles across pages and download the newest matching delivery for each requested title (#30).
+
 ## 0.15.4 - 2026-11-26
 
 - Add read-only household reuse by head, member IDs and dates. Add explicit separate creation and verify uncertain creates against the original attempt (#24).
