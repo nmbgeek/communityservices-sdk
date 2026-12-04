@@ -278,6 +278,8 @@ export interface EnrollmentWorkflowOptions {
   activeMembershipsOnly?:boolean;
   /** Each revision applies from its UTC instant until the next revision. Capture a revision while its forms are live. */
   metadataCache?:{store:UiMutationStore;revisions:readonly {id:string;effectiveFrom:string}[]};
+  /** Return the archived discover() result, or discoverExit() result when exitSchemaHash is present. The SDK verifies the snapshot against the journal. */
+  readLegacyFormSnapshot?:(entry:EnrollmentDiscoveryInput & {schemaHash:string;exitSchemaHash?:string})=>Promise<EnrollmentWorkflowDiscovery | ExitWorkflowDiscovery | undefined>;
   /** HUD/VA have built-in mappings. Other types require locations from current provider discovery.
    * A mapping replaces all built-in locations for that type. Retain it across retries. */
   assessmentLocations?:Partial<Record<EntryExitType,EnrollmentAssessmentLocations>>;

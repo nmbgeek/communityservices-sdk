@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "key": "entry-1",
+  "kind": "entry",
+  "intentHash": "aaaf41b083117e5650c888f6541b078d38d3683a47466c6272c197032f69531f",
+  "schemaHash": "792aa8d6b617dcd5345bf0a7f935ff51a6d9b109c2bd61428c8f970891b2d0d7",
+  "context": {
+    "clientId": 1,
+    "providerId": 2,
+    "type": "HUD",
+    "entryDate": "2026-10-19T16:00:00.000Z"
+  },
+  "assessmentCode": "ENTRY",
+  "stage": "verified",
+  "steps": {
+    "enrollment": {
+      "state": "verified",
+      "value": 50
+    },
+    "scalars": {
+      "state": "verified",
+      "value": [
+        "TOTAL"
+      ]
+    },
+    "rows": {
+      "state": "verified",
+      "value": {
+        "a": 100,
+        "b": 101
+      }
+    }
+  },
+  "rows": {
+    "a": 100,
+    "b": 101
+  },
+  "ends": [],
+  "enrollmentId": 50
+}

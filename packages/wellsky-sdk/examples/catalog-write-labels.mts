@@ -1,5 +1,5 @@
 import {createCatalogWriteLabelResolver,flattenQuestions,type WellSkyClient} from '@choiceapps/communityservices-sdk';
-import {createEnrollmentWorkflow,type EnrollmentCatalogReader,type EnrollmentWorkflowOptions} from '@choiceapps/communityservices-sdk/browser';
+import {createEnrollmentWorkflow,type EnrollmentCatalogReader,type EnrollmentWorkflowOptions,type EnrollmentWorkflowDiscovery,type ExitWorkflowDiscovery} from '@choiceapps/communityservices-sdk/browser';
 
 /** Standalone encoders can discover exact labels before any option has been answered. */
 export async function discoverLabels(api:WellSkyClient,enrollmentSession:EnrollmentCatalogReader,input:{clientId:number;assessmentCode:string}){
@@ -12,4 +12,13 @@ export async function discoverLabels(api:WellSkyClient,enrollmentSession:Enrollm
 /** Built-in enrollment sessions discover labels automatically when writeLabel is omitted. */
 export function automaticWorkflow(options:Omit<EnrollmentWorkflowOptions,'writeLabel'|'yesNoWrites'|'enrollmentSession'>&{enrollmentSession:EnrollmentCatalogReader}){
  return createEnrollmentWorkflow(options);
+}
+
+/** Resume older hash-only journals using discovery snapshots saved by the application. */
+export function workflowWithArchivedForms(options: EnrollmentWorkflowOptions, archive: {
+ getByHash(schemaHash: string, exitSchemaHash?: string): Promise<EnrollmentWorkflowDiscovery | ExitWorkflowDiscovery | undefined>;
+}) {
+ return createEnrollmentWorkflow({...options,
+  readLegacyFormSnapshot: ({schemaHash, exitSchemaHash}) => archive.getByHash(schemaHash, exitSchemaHash),
+ });
 }

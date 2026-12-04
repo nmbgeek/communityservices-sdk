@@ -40,6 +40,8 @@ const historyError=(code,message,{cause,dobHistoryReason}={})=>Object.assign(new
 const conflict=message=>historyError('DOB_HISTORY_CONFLICT',message);
 const unavailable=cause=>historyError('DOB_HISTORY_EVIDENCE_UNAVAILABLE','DOB evidence unavailable',{cause});
 const blank=value=>value===null||value==='';
+const blankDatedAnswer=row=>blank(row.answer_value)&&blank(row.date_effective)&&
+ [row.answer_value_text,row.answer_value_code].every(value=>value===undefined||blank(value));
 
 /** Calendar-date writer. New effective timestamps use REST;
  * collisions use the existing entry assessment UI without moving the timestamp. */
@@ -96,15 +98,36 @@ export function createDateOfBirth({api,ui,store,entryBackfill}){
    return {row,historicalDate,historicalAt,protectedHash:hash(otherAnswers)};
   }catch(cause){if(cause?.nextAction||cause?.code==='SESSION_INTERRUPTED')throw cause;throw unavailable(cause);}
  };
+ // A dated read at the revision's own second can still show its predecessor.
+ // Query once more without changing the effective timestamp required of the answer.
+ const readBoundary=async(input,current,first)=>{
+  if(!Number.isSafeInteger(current.questionId)||current.questionId<1||first.row.question_id!==current.questionId)throw unavailable();
+  if(!first.historicalDate&&!blankDatedAnswer(first.row))throw unavailable();
+  if(first.row.client_id!==input.clientId&&(first.historicalDate||first.row.client_id!==null))throw unavailable();
+  const nextSecond=new Date(Date.parse(input.effectiveDate)+1000).toISOString();
+  const next=await datedDob({...input,effectiveDate:nextSecond},current);
+  if(next.historicalAt===input.effectiveDate){
+   if(next.row.client_id!==input.clientId)throw unavailable();
+   if(next.historicalDate!==input.dateOfBirth)throw conflict('dated and current DOB disagree');
+   // Preserve other answers at the original query instant in the journal comparison.
+   return {...next,protectedHash:first.protectedHash};
+  }
+  if(next.historicalAt!==first.historicalAt||next.historicalDate!==first.historicalDate||
+     next.row.client_id!==first.row.client_id||!next.historicalDate&&!blankDatedAnswer(next.row))throw unavailable();
+  return first;
+ };
  const checkHistory=async(input,current,{expectedLater,expectedHistorical,allowEarlier=false,allowBlank=false}={})=>{
   if(current.dateOfBirth!==input.dateOfBirth)throw conflict('historical correction conflicts with current DOB');
   if(!current.effectiveDate||current.effectiveDate<=input.effectiveDate)throw unavailable();
   if(expectedLater&&current.effectiveDate!==expectedLater)throw conflict('later DOB revision changed');
-  const evidence=await datedDob(input,current);
+  let evidence=await datedDob(input,current);
+  const checkEntryBoundary=allowBlank||expectedHistorical===input.effectiveDate;
+  if(checkEntryBoundary&&evidence.historicalAt!==input.effectiveDate){
+   evidence=await readBoundary(input,current,evidence);
+  }
   const {row,historicalDate,historicalAt}=evidence;
   if(!historicalDate){
-   if(!blank(row.date_effective)||
-      [row.answer_value_text,row.answer_value_code].some(value=>value!==undefined&&!blank(value)))throw unavailable();
+   if(!blankDatedAnswer(row))throw unavailable();
    if(allowBlank&&!expectedHistorical&&current.client.isActive===true&&Number.isSafeInteger(current.questionId)&&current.questionId>0&&
       (row.client_id===null||row.client_id===input.clientId))return evidence;
    throw historyError('DOB_HISTORICAL_BACKFILL_UNSUPPORTED','historical correction requires staff to backfill the unanswered DOB',{
@@ -115,7 +138,7 @@ export function createDateOfBirth({api,ui,store,entryBackfill}){
   if(expectedHistorical&&historicalAt!==expectedHistorical)throw conflict('historical DOB revision changed');
   // The mobile projection can omit UI-created values. For this broader path require
   // both reads to agree on the question ID in addition to the profile and fresh UI DOB.
-  if((!current.mobileValue||historicalAt!==input.effectiveDate)&&
+  if((!current.mobileValue||historicalAt!==input.effectiveDate||checkEntryBoundary&&canBackfill(input))&&
      (row.client_id!==input.clientId||!Number.isSafeInteger(current.questionId)||current.questionId<1||row.question_id!==current.questionId))throw unavailable();
   if(historicalAt!==input.effectiveDate&&!allowEarlier){
    throw historyError('DOB_HISTORICAL_BACKFILL_UNSUPPORTED','historical correction requires staff to verify the requested effective instant',{
@@ -124,16 +147,24 @@ export function createDateOfBirth({api,ui,store,entryBackfill}){
   }
   return evidence;
  };
- const laterDobEvidence=async(input,current)=>{
-  const later=await datedDob({...input,effectiveDate:current.effectiveDate},current);
+ const laterDobEvidence=async(input,current,pinIntervening=true)=>{
+  const laterInput={...input,effectiveDate:current.effectiveDate};
+  const later=await datedDob(laterInput,current);
+  const between=later.historicalAt>input.effectiveDate&&later.historicalAt<current.effectiveDate;
+  let intervening;
+  if(between&&pinIntervening){
+   const confirmed=await readBoundary(laterInput,current,later);
+   if(confirmed.historicalAt!==current.effectiveDate)throw conflict('later DOB revision could not be confirmed at its effective timestamp');
+   intervening={effectiveDate:later.historicalAt,dateOfBirth:later.historicalDate};
+  }
   // The dated endpoint can omit a UI-created answer even though mobile identifies its
   // effective instant. In that case read() already verified the value in REST and the UI.
-  if(later.historicalDate&&later.historicalDate!==input.dateOfBirth)throw conflict('later DOB read disagrees with the profile');
+  if(!intervening&&later.historicalDate&&later.historicalDate!==input.dateOfBirth)throw conflict('later DOB read disagrees with the profile');
   if(later.historicalAt===current.effectiveDate&&later.row.client_id!==input.clientId)throw unavailable();
   return {effectiveDate:current.effectiveDate,mobileValue:current.mobileValue,dateOfBirth:current.dateOfBirth,
-   exactDatedValue:later.historicalAt===current.effectiveDate};
+   exactDatedValue:later.historicalAt===current.effectiveDate,...(intervening?{intervening}:{})};
  };
- const backfillEvidence=async(input,current,entryTarget,history)=>{
+ const backfillEvidence=async(input,current,entryTarget,history,pinIntervening)=>{
   const target={clientId:input.clientId,enrollmentId:input.entry.enrollmentId};
   const snapshot=await entryBackfill.readEnrollment(target);
   const exit=snapshot?.exits?.filter(row=>row.clientId===target.clientId&&row.enrollmentId===target.enrollmentId);
@@ -142,7 +173,7 @@ export function createDateOfBirth({api,ui,store,entryBackfill}){
      snapshot.providerId!==entryTarget.providerId||snapshot.enrollmentType!==entryTarget.type||
      parseRestInstant(snapshot.projectStartDate)!==Date.parse(input.effectiveDate)||
      exit?.length!==1||exit[0].projectExitDate!==null)throw conflict('the open enrollment does not match the historical DOB target');
-  const later=await laterDobEvidence(input,current);
+  const later=await laterDobEvidence(input,current,pinIntervening);
   return hash({target,entryTarget,questionId:current.questionId,profile:current.protectedHash,entry:history.protectedHash,later});
  };
  const update=async raw=>{
@@ -190,13 +221,14 @@ export function createDateOfBirth({api,ui,store,entryBackfill}){
      allowBlank,
     });
     if(recordedBackfill||!history.historicalAt){
-     const evidence=await backfillEvidence(input,current,entryTarget,history);
+     // Existing journals retain their original evidence digest and never reissue the save.
+     const evidence=await backfillEvidence(input,current,entryTarget,history,!recordedBackfill||record.evidenceVersion===2);
      if(recordedBackfill){
       if(evidence!==record.evidence)throw conflict('enrollment, other answers or later DOB changed after the backfill attempt');
       if(history.historicalAt!==input.effectiveDate)throw unavailable();
      }else{
       await ui.validateRestDate(input.dateOfBirth);
-      record={method:'historical-entry',laterEffectiveDate:current.effectiveDate,questionId:current.questionId,evidence};
+      record={method:'historical-entry',laterEffectiveDate:current.effectiveDate,questionId:current.questionId,evidence,evidenceVersion:2};
       await persist('attempted');
       try{
        await api.enrollments.updateEntryAssessment({query:{enrollment_id:input.entry.enrollmentId},body:{
@@ -275,7 +307,7 @@ export function createDateOfBirth({api,ui,store,entryBackfill}){
     allowEarlier:input.allowEntryCorrection,allowBlank:input.allowEntryCorrection===true&&canBackfill(input),
    });
    if(!history.historicalAt){
-    await laterDobEvidence({...input,dateOfBirth:wanted},current);
+    await laterDobEvidence({...input,dateOfBirth:wanted,effectiveDate:at},current);
     return {...snapshot(input.clientId,current),historicalEntryBlank:true};
    }
    return {...snapshot(input.clientId,current),historicalEffectiveDate:history.historicalAt};
@@ -288,11 +320,14 @@ export function createDateOfBirth({api,ui,store,entryBackfill}){
   if(!input||Object.keys(input).some(k=>!['clientId','assessmentCode','dateOfBirth','effectiveDate','allowLater','laterEffectiveDate','historicalEffectiveDate'].includes(k))||input.allowLater!==undefined&&typeof input.allowLater!=='boolean')fail('invalid DOB verification input');
   const wanted=validateBirthDate(input.dateOfBirth),at=instant(input.effectiveDate),current=await inspectEvidence({clientId:input.clientId,assessmentCode:input.assessmentCode});
   if(input.laterEffectiveDate!==undefined){
-   await checkHistory({...input,effectiveDate:at},current,{
+   const target={...input,effectiveDate:at};
+   const expectedHistorical=input.historicalEffectiveDate===undefined?at:instant(input.historicalEffectiveDate);
+   await checkHistory(target,current,{
     expectedLater:instant(input.laterEffectiveDate),
-    expectedHistorical:input.historicalEffectiveDate===undefined?at:instant(input.historicalEffectiveDate),
+    expectedHistorical,
     allowEarlier:input.historicalEffectiveDate!==undefined,
    });
+   if(canBackfill(input)&&expectedHistorical===at)await laterDobEvidence(target,current);
    return {clientId:input.clientId,dateOfBirth:wanted,effectiveDate:at};
   }
   if(input.historicalEffectiveDate!==undefined)fail('later revision required for historical verification');

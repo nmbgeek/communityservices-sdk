@@ -8,10 +8,10 @@ export function rejectedPost(error, operation) {
  return (error instanceof AuthError || error instanceof CommonJsAuthError) && error.status === 401 && error.operation === operation;
 }
 
-function completeQuestions(response) {
+export function completeQuestions(response, allowSingle = false) {
  if (Array.isArray(response)) return response;
  if (!response || typeof response !== 'object') return [];
- const rows = response.value ?? response.values;
+ const rows = response.value ?? response.values ?? (allowSingle && typeof response.virt_field_name === 'string' ? [response] : null);
  if (!Array.isArray(rows) || response.nextLink != null || response['@odata.nextLink'] != null ||
      ('values' in response && ('value' in response || response.count !== rows.length)) ||
      ['count','@odata.count'].some(key => key in response && response[key] !== rows.length)) return [];

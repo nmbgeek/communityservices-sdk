@@ -193,7 +193,7 @@ A preflight refusal after enrollment creation can identify `step: "scalars"` whi
 | `ENTRY_CORRECTION_REJECTED` | correction was resolved as not applied; use a new key for a corrected intent<br>entry correction rejected |
 | `ENTRY_CORRECTION_REQUIRES_AN_OPEN_ENROLLMENT_WITHOUT_REVIEWS` | entry correction requires an open enrollment without reviews |
 | `ENTRY_CORRECTION_UNCERTAIN` | entry correction uncertain<br>uncertain entry correction requires reconciliation |
-| `ENTRY_REPLACEMENT_CONFLICT` | Entry assessment scope does not identify a unique enrollment<br>Entry scalar answers changed during row replacement<br>entry replacement conflict<br>mandatory replacement row cell is blank<br>row correction read returned another client<br>selected Entry row differs across current, dated or enrollment reads<br>stored replacement lookup is not in the Entry definition<br>verified replacement row binding changed |
+| `ENTRY_REPLACEMENT_CONFLICT` | Entry assessment scope does not identify a unique enrollment<br>Entry scalar answers changed during row replacement<br>entry replacement conflict<br>mandatory replacement row cell is blank<br>pending replacement no longer matches its enrollment or original row binding<br>row correction read returned another client<br>selected Entry row differs across current, dated or enrollment reads<br>stored replacement lookup is not in the Entry definition<br>verified replacement row binding changed |
 | `ENTRY_REPLACEMENT_VISIBILITY_UNVERIFIED` | entry replacement visibility unverified |
 | `EXISTING_EXIT_CONFLICTS_WITH_REQUESTED_EXIT` | existing exit conflicts with requested exit |
 | `EXISTING_HOUSEHOLD_REVIEW_CONFLICT` | existing household review conflict |
@@ -294,6 +294,7 @@ A preflight refusal after enrollment creation can identify `step: "scalars"` whi
 | `PARTIAL_EXISTING_HOUSEHOLD_EXIT_REQUIRES_RECONCILIATION` | partial existing household exit requires reconciliation |
 | `PARTIAL_HOUSEHOLD_REVIEW_REQUIRES_RECONCILIATION` | partial household review requires reconciliation |
 | `PICKLIST_CATALOG_CONTEXT_MISMATCH` | picklist catalog client mismatch<br>picklist catalog context mismatch |
+| `PICKLIST_CHOICE_REQUIRED` | picklist choice required<br>select a current picklist choice |
 | `PROGRAM_AND_SUPPORTED_ENTRY_EXIT_TYPE_REQUIRED` | program and supported Entry/Exit type required |
 | `PROGRAM_ASSESSMENT_CONFIGURATION_CHANGED` | program assessment configuration changed |
 | `PROGRAM_ASSESSMENT_DEFAULT_UNRESOLVED` | program assessment default unresolved |

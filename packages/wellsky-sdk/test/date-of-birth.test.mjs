@@ -256,6 +256,115 @@ test('unconfirmed historical DOB or changes to other answers cannot cause a repe
  }
 });
 
+// The generic assessment can expose the preceding revision at an exact second.
+// One second later it returns the new revision with its original effective timestamp.
+function boundaryHistoricalEntry(){
+ const x=blankHistoricalEntry(),{request,laterRow,state,quality,blank,later}=x;
+ const plusSecond=value=>new Date(Date.parse(value)+1000).toISOString();
+ const entryAnswer={...laterRow,date_effective:request.effectiveDate.slice(0,19)};
+ const preceding={...laterRow,answer_value:'1979-03-16 00:00:00-07',date_effective:'2026-05-01T21:32:47'};
+ const reads=[];
+ x.f.api.assessments.get=async({path,query:{dateEffective}})=>{
+  assert.deepEqual(path,{clientId:request.clientId,assessmentCode:request.assessmentCode});
+  reads.push(dateEffective);
+  let dob;
+  switch(dateEffective){
+   case request.effectiveDate:dob=blank;break;
+   case plusSecond(request.effectiveDate):dob=state.committed?entryAnswer:blank;break;
+   case later:dob=preceding;break;
+   case plusSecond(later):dob=laterRow;break;
+   default:assert.fail('DOB boundary lookup exceeded one second');
+  }
+  return [dob,quality];
+ };
+ return {...x,preceding,entryAnswer,reads,plusSecond};
+}
+
+test('Entry backfill proves current and saved DOB across the exact-second boundary and reconciles the original journal',async()=>{
+ const {f,request,later,helper,state,reads,plusSecond}=boundaryHistoricalEntry();
+ const {clientId,assessmentCode,dateOfBirth,effectiveDate}=request;
+ const validate={clientId,assessmentCode,dateOfBirth,effectiveDate,allowEntryCorrection:true};
+ assert.equal((await helper().validate(validate)).historicalEntryBlank,true);
+ await assert.rejects(helper().update(request));
+ assert.equal(state.writes.length,1);
+ const record=[...f.entries.values()][0][0];assert.equal(record.stage,'attempted');
+ await assert.rejects(helper().update(request));
+ assert.equal(state.writes.length,1);
+ state.committed=true;
+ const receipt=await helper().update(request);
+ assert.equal(receipt.historicalEffectiveDate,effectiveDate);assert.equal(receipt.laterEffectiveDate,later);
+ assert.equal(receipt.method,'historical-entry');
+ assert.equal((await helper().update(request)).outcome,'already-present');
+ await helper().verify({clientId,assessmentCode,dateOfBirth,effectiveDate,laterEffectiveDate:later,historicalEffectiveDate:effectiveDate});
+ assert.equal(state.writes.length,1);
+ assert.ok(reads.includes(plusSecond(effectiveDate)));assert.ok(reads.includes(plusSecond(later)));
+});
+
+test('an already-saved Entry at the boundary is reused without an additional write',async()=>{
+ const {request,state,helper}=boundaryHistoricalEntry();
+ state.committed=true;
+ assert.equal((await helper().update(request)).method,'historical-read');
+ assert.equal(state.writes.length,0);
+});
+
+test('the current DOB boundary requires exact identity, value and timestamp on the confirming row',async()=>{
+ for(const edit of [
+  x=>{x.laterRow.client_id=2;},x=>{x.laterRow.client_id=null;},x=>{x.laterRow.question_id=102;},
+  x=>{x.laterRow.answer_value='1990-05-01 00:00:00-07';},
+  x=>{x.laterRow.date_effective=x.preceding.date_effective;},x=>{x.laterRow.date_effective=x.plusSecond(x.later).slice(0,19);},
+  x=>{x.preceding.client_id=null;},x=>{x.preceding.date_effective=x.later.slice(0,19);},
+ ]){
+  const x=boundaryHistoricalEntry();
+  // The current mobile projection independently pins the requested revision, even on mismatched dated reads.
+  const mobile=await x.f.api.assessmentsMobile.getAnswers();
+  x.f.api.assessmentsMobile.getAnswers=async()=>structuredClone(mobile);
+  edit(x);
+  await assert.rejects(x.helper().update(x.request),e=>e.nextAction==='staff-review');
+  assert.equal(x.state.writes.length,0);
+ }
+});
+
+test('verification of a completed Entry rejects a changed current boundary row',async()=>{
+ const x=boundaryHistoricalEntry();
+ x.state.afterWrite=()=>{x.state.committed=true;};
+ const receipt=await x.helper().update(x.request);
+ const {clientId,assessmentCode,dateOfBirth,effectiveDate}=x.request;
+ const verify=()=>x.helper().verify({clientId,assessmentCode,dateOfBirth,effectiveDate,
+  laterEffectiveDate:receipt.laterEffectiveDate,historicalEffectiveDate:receipt.historicalEffectiveDate});
+ await verify();
+ x.laterRow.answer_value=x.preceding.answer_value;
+ await assert.rejects(verify(),{code:'DOB_HISTORY_CONFLICT'});
+ assert.equal(x.state.writes.length,1);
+});
+
+test('an attempted Entry backfill from the previous evidence format reconciles without another save',async()=>{
+ const x=blankHistoricalEntry();
+ x.state.laterVisible=false;
+ await assert.rejects(x.helper().update(x.request));
+ const [scope,records]=[...x.f.entries][0];
+ delete records[0].evidenceVersion;
+ x.f.entries.set(scope,records);
+ x.state.committed=true;
+ assert.equal((await x.helper().update(x.request)).outcome,'verified');
+ assert.equal((await x.helper().update(x.request)).outcome,'already-present');
+ assert.equal(x.state.writes.length,1);
+});
+
+test('intervening revision drift or an inexact saved Entry leaves a single backfill pending',async()=>{
+ for(const edit of [
+  x=>{x.preceding.answer_value='1975-02-02 00:00:00-07';},x=>{x.preceding.date_effective='2026-05-02T21:32:47';},
+  x=>Object.assign(x.preceding,x.laterRow),x=>{x.entryAnswer.client_id=null;},x=>{x.entryAnswer.question_id=100;},
+  x=>{x.entryAnswer.date_effective=x.plusSecond(x.request.effectiveDate).slice(0,19);},
+  x=>{x.entryAnswer.answer_value='1975-02-02 00:00:00-07';},
+ ]){
+  const x=boundaryHistoricalEntry();
+  x.state.afterWrite=()=>{x.state.committed=true;edit(x);};
+  for(let retry=0;retry<2;retry++)await assert.rejects(x.helper().update(x.request),e=>e.nextAction==='staff-review');
+  assert.equal(x.state.writes.length,1);
+  assert.equal([...x.f.entries.values()][0][0].stage,'attempted');
+ }
+});
+
 function interruptedInitialDob() {
  const f=fixture(),request=input({effectiveDate:'2020-10-23T19:00:00Z'});
  const question={question_id:99,client_id:null,virt_field_name:'SVPPROFDOB',question_type:'date',

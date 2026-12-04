@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Resume a standard Entry row correction after a recorded HTTP 401 on deactivation. Same-key retries reuse the verified replacement (#34).
+- Allow individual and household reviews and exits to proceed when unrelated picklist options change. Verify legacy form snapshots against the original journal hash (#35).
+- Reconcile historical Entry DOB backfills across the exact-second read boundary while preserving intervening revisions (#36).
+
 ## 0.18.2 - 2026-12-03
 
 - Read clock option labels as strings when preparing individual and household Interim Reviews. This fixes the false “Review date option missing or ambiguous (Hour)” error before Save (#33).

@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {raceCategoryText,readRaceAnswer} from './race-ethnicity.mjs';
 import {applyEntryRowReplacements,readReplacementViews} from './entry-row-replacement.mjs';
+import {completeQuestions} from './enrollment-workflow-recovery.mjs';
 import {createCatalogWriteLabelResolver,encodeAnswers,encodeNewSubassessmentRow,parseRestInstant,toItems} from '../dist/esm/index.js';
 
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
@@ -47,8 +48,9 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,ver
   const encoded=encodeAnswers(questions,{[q.virt_field_name]:answers[q.virt_field_name]},{endpoint:'mobile'});
   if(encoded.length!==1)fail('correction lookup could not be resolved');return encoded[0];
  });
- const readQuestions=async(clientId,assessmentCode,at)=>{
-  const rows=toItems(await api.assessments.get({path:{clientId,assessmentCode},query:{dateEffective:at}}));
+ const readQuestions=async(clientId,assessmentCode,at,requireComplete)=>{
+  const response=await api.assessments.get({path:{clientId,assessmentCode},query:{dateEffective:at}});
+  const rows=requireComplete?completeQuestions(response,true):toItems(response);
   if(rows.some(q=>!object(q)||typeof q.virt_field_name!=='string')||new Set(rows.map(q=>q.virt_field_name)).size!==rows.length)fail('ambiguous correction assessment read');
   return rows;
  };
@@ -112,6 +114,11 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,ver
    const schemaHash=hash({providerId:discovered.provider.providerId,entry:{assessment:discovered.entry.assessment,questions:discovered.entry.definition.questions},interim:{assessment:discovered.interim.assessment,questions:discovered.interim.definition.questions}});
    if(schemaHash!==entry.schemaHash||record&&schemaHash!==record.schemaHash)fail('program assessment configuration changed');
    const definition=discovered.entry.definition,operationWriteLabel=writeLabel??(discovered.writeLabels||discovered.picklistOptions?createCatalogWriteLabelResolver(discovered.entry.definition,discovered.writeLabels??discovered.picklistOptions):undefined),code=definition.assessmentCode;
+   if(record?.rowWriteMode==='standard'&&record.stage==='pending'&&
+      (record.enrollmentKey!==entry.key||record.enrollmentId!==target.enrollmentId||record.assessmentCode!==code||canonical(record.context)!==canonical(entry.context)||
+       record.rowPlans.some(plan=>record.rows?.[plan.key]!==plan.id||entry.rows?.[plan.key]!==plan.id))){
+    fail('pending replacement no longer matches its enrollment or original row binding',{code:'ENTRY_REPLACEMENT_CONFLICT'});
+   }
    const raceQuestion=definition.questions.find(q=>q.fieldName==='HUD_RACEETHNICITY');
    const checksRace=Object.hasOwn(input.answers??{},'HUD_RACEETHNICITY')||(input.clear??[]).includes('HUD_RACEETHNICITY')||raceQuestion?.mandatory;
    if((input.clear??[]).includes('HUD_RACEETHNICITY'))fail('Race and Ethnicity must use an explicit category or missing-answer state');
@@ -140,7 +147,7 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,ver
    };
    const otherRowViews=datedQuestions=>readReplacementViews({api,path,at,readAt,providerName:discovered.provider.providerName,type,normalizeRows,datedQuestions});
    const snapshot=async()=>{
-    const raw=await readQuestions(input.clientId,code,readAt),current=await readQuestions(input.clientId,code,new Date(Math.max(Date.now(),parseRestInstant(readAt))).toISOString());
+    const raw=await readQuestions(input.clientId,code,readAt,standardCorrection),current=await readQuestions(input.clientId,code,new Date(Math.max(Date.now(),parseRestInstant(readAt))).toISOString(),standardCorrection);
     const scalars={};
     for(const q of definition.questions){
      if(['label','blank','sub_assessment'].includes(q.questionType))continue;

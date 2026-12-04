@@ -102,7 +102,9 @@ await birthDates.update({
 });
 ```
 
-Pass this adapter as `birthDates` to let the enrollment workflow supply its discovered entry target. Its read-only preflight reports `historicalEntryBlank: true` for an eligible blank. At save time the adapter verifies the open enrollment's tenant, client, provider, type and exact start instant. It then submits only DOB through `enrollments.updateEntryAssessment` and rechecks the historical answer, later DOB, protected profile fields and other entry answers. A verified write returns `method: 'historical-entry'`. If the response is lost, retry the same key. The adapter reconciles its single attempt by reading both revisions again.
+Pass this adapter as `birthDates` to let the enrollment workflow supply its discovered entry target. Its read-only preflight reports `historicalEntryBlank: true` for an eligible blank. At save time the adapter verifies the open enrollment's tenant, client, provider, type and exact start instant. It then submits only DOB through `enrollments.updateEntryAssessment` and rechecks the historical answer, later DOB, protected profile fields and other entry answers. A verified write returns `method: 'historical-entry'`. If the response is lost, retry the same key so the adapter can reconcile its single attempt.
+
+At an exact effective second, a dated assessment read can still show the preceding DOB revision. For the current correction and the Entry backfill, the adapter can check one second later. The returned DOB must belong to the same client and question and carry the intended DOB and original effective timestamp. The adapter also checks that an observed intervening revision survives the backfill.
 
 Without a configured backfill for that assessment, an entry-time blank raises `DOB_HISTORICAL_BACKFILL_UNSUPPORTED` with `dobHistoryReason: 'blank-at-effective-date'`. An operation requiring an exact timestamp reports `'exact-instant-required'` if the matching answer belongs to an earlier instant. Conflicting values raise `DOB_HISTORY_CONFLICT`. Missing or ambiguous evidence raises `DOB_HISTORY_EVIDENCE_UNAVAILABLE`. Each error includes `nextAction: 'staff-review'`.
 

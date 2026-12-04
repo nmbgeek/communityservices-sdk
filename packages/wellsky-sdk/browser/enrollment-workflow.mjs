@@ -1,6 +1,7 @@
 import {blankTargets,emptyRowParents,hasPlannedRows,mobileRowPost,rejectedPost,standardAnswerPost,unsubmittedInterim} from './enrollment-workflow-recovery.mjs';
 import {verifyConcurrentEntryRoles} from './concurrent-entry-role.mjs';
-import {createFormMetadataCache, genericFormHash, isFormDrift} from './form-metadata.mjs';
+import {createFormMetadataCache, genericFormHash, genericStructureHash, isFormDrift} from './form-metadata.mjs';
+import {formStructure,bindCatalogChoices,usesLookupChoices} from './enrollment-catalog.mjs';
 import {apiScope} from './connection.mjs';
 import {raceCategoryText,readRaceAnswer,raceAnswerMatches} from './race-ethnicity.mjs';
 import {entryExitTypes} from './entry-exit-types.mjs';
@@ -145,7 +146,7 @@ async function enrollments(api,clientId,{enrollmentSession,writeAttempted=false}
 
 /** Explicit orchestration for an existing client. All writers must share the durable store.
  * No automatic retries of uncertain REST writes. This is not a cross-system transaction. */
-export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollmentSession,exitUi,memberEntryDatePort,birthDates,assessmentLocations={},metadataCache,yesNoWrites:requestedYesNoWrites,standardAssessmentWrites,standardSubassessmentFields,writeLabel,verifyReplacementVisibility,activeMembershipsOnly=false,requireNativeHouseholdForAddition=false,allowConcurrentMemberEnrollments=false}){
+export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollmentSession,exitUi,memberEntryDatePort,birthDates,assessmentLocations={},metadataCache,readLegacyFormSnapshot,yesNoWrites:requestedYesNoWrites,standardAssessmentWrites,standardSubassessmentFields,writeLabel,verifyReplacementVisibility,activeMembershipsOnly=false,requireNativeHouseholdForAddition=false,allowConcurrentMemberEnrollments=false}){
  let tenantScope;try{tenantScope=apiScope(api, discovery, helpers, enrollmentSession, exitUi, writeLabel, verifyReplacementVisibility);}catch(cause){throw new EnrollmentWorkflowError(cause instanceof Error?cause.message:'invalid workflow configuration',{code:'WORKFLOW_CONFIGURATION_INVALID',committed:false,cause});}
  const execute=async(operation,action)=>{
   const state={attempted:false};
@@ -182,6 +183,18 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
   if(['entry','interim'].some(phase=>typeof locations[phase]!=='string'||!locations[phase].trim())||Object.values(locations).some(location=>typeof location!=='string'||!location.trim()))fail('entry and interim assessment locations required; exit location must be nonempty when supplied');
  }
  const locationsByType={HUD:{entry:'showHudEntry',interim:'showHudInterim',exit:'showHudExit'},VA:{entry:'showVaEntry',interim:'showVaInterim',exit:'showVaExit'},...structuredClone(assessmentLocations)};
+ const originalForms=async(record,kind='entry')=>{
+  let snapshot=record.formSnapshot??record.catalogSnapshot;
+  if(!snapshot&&readLegacyFormSnapshot){
+   snapshot=await readLegacyFormSnapshot({...record.context,schemaHash:record.schemaHash,...(kind==='exit'?{exitSchemaHash:record.exitSchemaHash}:{})});
+  }
+  if(!snapshot)return;
+  if(snapshot.provider?.providerId!==record.context.providerId||snapshot.entry?.definition?.tenant!==api.tenant||
+     snapshot.interim?.definition?.tenant!==api.tenant||journalSchema(snapshot)!==record.schemaHash||
+     kind==='exit'&&(!snapshot.exit||snapshot.exit.definition.tenant!==api.tenant||
+       hash({assessment:snapshot.exit.assessment,questions:snapshot.exit.definition.questions})!==record.exitSchemaHash))fail('program assessment configuration changed');
+  return snapshot;
+ };
  const formCache=metadataCache===undefined?undefined:createFormMetadataCache({config:metadataCache,api,discovery,enrollmentSession,writeLabel,tenantScope,locationsByType,hash,date,fail});
  const discover=async(input,includeExit=false,{refreshPhase,legacy=false}={})=>{
   fields(input,['clientId','providerId','type','entryDate']);if(!positive(input.clientId)||!positive(input.providerId)||!entryExitTypes.includes(input.type))fail('client, provider and supported Entry/Exit type required');const at=date(input.entryDate);
@@ -197,7 +210,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
   for(const phase of ['entry','interim',...(includeExit?['exit']:[])]){
    const matches=configuration.defaults.filter(d=>d.location===locations[phase]);if(matches.length!==1||matches[0].resolution!=='resolved'||!matches[0].assessment?.code)fail('program assessment default unresolved');
    const assessment=matches[0].assessment;const definition=await api.assessments.getDefinition({clientId:input.clientId,assessmentCode:assessment.code,effectiveDate:at,refresh:true});
-   if(definition.tenant!==api.tenant||definition.assessmentCode!==assessment.code||definition.unresolvedPicklists.length)fail('assessment metadata incomplete');
+   if(definition.tenant!==api.tenant||definition.assessmentCode!==assessment.code)fail('assessment metadata incomplete');
    resolved[phase]={assessment,definition};
   }
   let picklistOptions;
@@ -287,9 +300,16 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    };
    const exitInput=standaloneExit?{...exitTarget,clientIds:[input.clientId],exitDate:input.exitDate,destination:input.destination,reasonForLeaving:input.reasonForLeaving,...(input.destinationDetails?{destinationDetails:input.destinationDetails}:{}),...(input.reasonForLeavingOther?{reasonForLeavingOther:input.reasonForLeavingOther}:{})}:null;
    const discoveryInput={clientId:input.clientId,providerId:context.providerId,type:context.type,entryDate:kind==='entry'?input.entryDate:(input.exitDate??input.reviewDate)};
-   let currentForms, unavailable;
+   const phases=kind==='exit'?['entry','interim','exit']:['entry','interim'];
+   let currentForms, cachedForms, unavailable;
    try{
     currentForms=await discover(discoveryInput,kind==='exit',{legacy:Boolean(record&&!record.formSnapshot)});
+    // Only the current form period can be repopulated from the live UI. Check
+    // catalogs before resolving choices for a new write, including carried values.
+    if(currentForms.schemaRevision && usesLookupChoices(currentForms[kind].definition,input.assessment) && formCache.isCurrent(discoveryInput)){
+     cachedForms=currentForms;
+     currentForms=await discover(discoveryInput,kind==='exit',{refreshPhase:'catalog-'+kind});
+    }
     refreshOnDrift=cause=>refreshAfter(discoveryInput,kind,currentForms,cause);
    }catch(error){
     if(error.code!=='FORM_REVISION_UNAVAILABLE'||!record?.formSnapshot)throw error;
@@ -297,18 +317,35 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     currentForms=record.formSnapshot;
    }
    // Read back an attempted operation using the same definition and labels that encoded it.
-   const frozen=record?.formSnapshot && record.formSnapshot.schemaRevision!==currentForms.schemaRevision;
-   const discovered=frozen?record.formSnapshot:currentForms;
+   const expectedRevision=input.assessment.schemaRevision??internal.expectedRevision;
+   const saved=!changedIntent&&(record?.formSnapshot??record?.catalogSnapshot??internal.memberForms)||undefined;
+   const pinnedCache=expectedRevision&&cachedForms?.schemaRevision===expectedRevision?cachedForms:undefined;
+   const needsLegacy=record&&!changedIntent&&!saved&&(journalSchema(currentForms)!==record.schemaHash||
+     kind==='exit'&&hash({assessment:currentForms.exit.assessment,questions:currentForms.exit.definition.questions})!==record.exitSchemaHash);
+   let baseline=saved??(needsLegacy?await originalForms(record,kind):undefined)??pinnedCache;
+   // Older household exits pin the child's exit digest before its individual journal exists.
+   if(!baseline&&!record&&entry&&internal.expectedExitHash&&
+      internal.expectedExitHash!==hash({assessment:currentForms.exit.assessment,questions:currentForms.exit.definition.questions})){
+    baseline=await originalForms({context:entry.context,schemaHash:entry.schemaHash,exitSchemaHash:internal.expectedExitHash},'exit');
+   }
+   const sameLayout=baseline&&baseline.formRevision===currentForms.formRevision&&
+    formStructure(baseline,phases,hash)===formStructure(currentForms,phases,hash);
+   const frozen=baseline&&!sameLayout;
+   if(frozen&&!baseline.schemaRevision){
+    if(internal.owner&&internal.pinSchema)fail('additional member assessment configuration changed');
+    if(kind==='exit')fail('exit assessment configuration changed');
+    fail('program assessment configuration changed');
+   }
+   const discovered=baseline??currentForms;
    let datedFormChanged=false;
    const requireCurrent=()=>{
     if(unavailable)throw unavailable;
     if(frozen)changed(currentForms);
     if(datedFormChanged)fail('dated assessment fields changed',{code:'FORM_FIELDS_CHANGED'});
    };
-   const expectedRevision=input.assessment.schemaRevision??internal.expectedRevision;
    if(expectedRevision!==undefined && expectedRevision!==discovered.schemaRevision)changed(currentForms);
    const schemaHash=journalSchema(discovered);
-   let legacyEntrySchemaHash=record?.legacyEntrySchemaHash;
+   let legacyEntrySchemaHash=record?.legacyEntrySchemaHash, priorEntryForms;
    if(legacyEntrySchemaHash!==undefined && legacyEntrySchemaHash!==entry?.schemaHash)fail('program assessment configuration changed');
    if(record&&record.schemaHash!==schemaHash){
     // An adopted entry can predate optional groups that first appear in an unsubmitted review.
@@ -321,30 +358,47 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     if(hash({providerId:context.providerId,entry:previous(discovered.entry),interim:previous(discovered.interim)})!==record.schemaHash)
      fail('program assessment configuration changed');
    }else if(entry&&entry.schemaHash!==schemaHash){
-    if(entry.formSnapshot){
+    const original=await originalForms(entry);priorEntryForms=original;
+    if(original&&(!original.formRevision||original.formRevision===discovered.formRevision)&&formStructure(original,['entry','interim'],hash)===formStructure(discovered,['entry','interim'],hash)){
+     if(!entry.formSnapshot&&!entry.catalogSnapshot)legacyEntrySchemaHash=entry.schemaHash;
+    }else if(entry.formSnapshot){
      // A later, explicitly dated standards revision can apply to a new review or exit.
      if(!discovered.formRevision || discovered.formRevision===entry.formSnapshot.formRevision ||
         journalSchema(entry.formSnapshot)!==entry.schemaHash)fail('program assessment configuration changed');
      if(input.assessment.schemaRevision!==discovered.schemaRevision)changed(discovered);
     }else if(!legacyEntrySchemaHash){
-     if(kind!=='interim'||record||!formCache||!discovered.schemaRevision||input.assessment.schemaRevision!==discovered.schemaRevision ||
+     if(!['interim','exit'].includes(kind)||record||!formCache||!discovered.schemaRevision||input.assessment.schemaRevision!==discovered.schemaRevision ||
         entry.context.clientId!==input.clientId||entry.assessmentCode!==discovered.entry.assessment.code)fail('program assessment configuration changed');
      const evidence=await formCache.reconstructLegacyEntry(entry,discovered);
      if(evidence?.refresh){
       // Refresh both defaults and definitions once. Only the caller can rebuild its plan.
       refreshOnDrift=undefined;
-      const refreshed=await discover(discoveryInput,false,{refreshPhase:'all'});
+      const refreshed=await discover(discoveryInput,kind==='exit',{refreshPhase:'all'});
       if(refreshed.schemaRevision!==discovered.schemaRevision)changed(refreshed);
      }
-     if(!evidence?.legacy||journalSchema(evidence.legacy)!==entry.schemaHash)fail('program assessment configuration changed');
+     if(!evidence?.legacy||journalSchema(evidence.legacy)!==entry.schemaHash&&!(original&&
+        formStructure(original,['entry','interim'],hash)===formStructure(evidence.legacy,['entry','interim'],hash)))fail('program assessment configuration changed');
      legacyEntrySchemaHash=entry.schemaHash;
     }
    }
    const definition=discovered[kind].definition,code=definition.assessmentCode,at=kind==='entry'?input.entryDate:(input.exitDate??input.reviewDate);
    const exitSchemaHash=kind==='exit'?hash({assessment:discovered.exit.assessment,questions:definition.questions}):undefined;
    if(record&&kind==='exit'&&record.exitSchemaHash!==exitSchemaHash)fail('exit assessment configuration changed');
-   const operationWriteLabel=writeLabel??(discovered.writeLabels||discovered.picklistOptions?createCatalogWriteLabelResolver(definition,discovered.writeLabels??discovered.picklistOptions):undefined);
-   const plan=compile(definition,input.assessment,{yesNoWrites,standardAnswers,standardRowFields,writeLabel:operationWriteLabel});
+   const resolver=forms=>writeLabel??(forms.writeLabels||forms.picklistOptions?createCatalogWriteLabelResolver(forms[kind].definition,forms.writeLabels??forms.picklistOptions):undefined);
+   const priorDefinition=priorEntryForms?.[kind]?.definition??cachedForms?.[kind]?.definition;
+   const comparablePrior=priorDefinition?.assessmentCode===code?priorDefinition:undefined;
+   let catalog,plan;
+   try{
+    catalog=bindCatalogChoices({original:definition,current:frozen?definition:currentForms[kind].definition,input:input.assessment,
+     previousLabel:resolver(discovered),currentLabel:resolver(frozen?discovered:currentForms),compare:Boolean(sameLayout&&baseline!==currentForms),
+     previousDefinition:!record&&!expectedRevision?comparablePrior:undefined,fail});
+    plan=compile(definition,input.assessment,{yesNoWrites,standardAnswers,standardRowFields,writeLabel:catalog.writeLabel});
+   }catch(error){
+    if(error.kind==='unknown_picklist_value')fail('select a current picklist choice',{code:'PICKLIST_CHOICE_REQUIRED',fields:[error.field]});
+    throw error;
+   }
+   const operationWriteLabel=catalog.writeLabel;
+   if(!record)catalog.checkAll();
    if((plan.yesNo.length||plan.race||standardAnswers&&plan.scalar.length||plan.rows.some(r=>r.body))&&typeof api.assessments?.create!=='function')fail('standard assessment writer required',{code:'WORKFLOW_CONFIGURATION_INVALID'});
    const raceQuestion=definition.questions.find(q=>q.fieldName==='HUD_RACEETHNICITY');
    const raceTarget=raceQuestion?{clientId:input.clientId,questionId:raceQuestion.questionId}:null;
@@ -491,7 +545,15 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     }
    };
    const initialResponse=await generic(at);
-   datedFormChanged=Boolean(discovered[kind].genericSchema && genericFormHash(initialResponse,hash)!==discovered[kind].genericSchema);
+   const activeForm=sameLayout?currentForms[kind]:discovered[kind];
+   datedFormChanged=Boolean(activeForm.genericSchema && genericFormHash(initialResponse,hash)!==activeForm.genericSchema);
+   if(datedFormChanged&&formCache?.isCurrent(discoveryInput)&&
+      (!activeForm.genericStructure||activeForm.genericStructure===genericStructureHash(initialResponse,hash))){
+    const refreshed=await discover(discoveryInput,kind==='exit',{refreshPhase:'catalog-'+kind});
+    if(formStructure(refreshed,phases,hash)!==formStructure(currentForms,phases,hash)||
+       usesLookupChoices(activeForm.definition,input.assessment))changed(refreshed);
+    datedFormChanged=refreshed[kind].genericSchema!==genericFormHash(initialResponse,hash);
+   }
    if(!record||changedIntent)requireCurrent();
    const initial=questions(initialResponse);
    if((!record||changedIntent)&&standardAnswers&&(plan.scalar.length||plan.yesNo.length||plan.race))assertStandardWritable(await readSaved());
@@ -536,7 +598,12 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     const recorded=initial.find(q=>q.virt_field_name===m.virt_field_name)?.answer_value;
     if(m.carry||standardAnswers&&m.expected===''&&recorded!=null&&recorded!==''){
      const question=definition.questions.find(q=>q.fieldName===m.virt_field_name),options=question.options.filter(o=>String(o.id)===String(recorded));
-     const label=options.length===1?operationWriteLabel?.(question,options[0]):undefined;
+     const previous=!record&&comparablePrior?.questions.find(q=>q.questionId===question.questionId&&q.fieldName===question.fieldName)
+      ?.options.find(o=>String(o.id)===String(recorded));
+     if(options.length!==1||previous&&['code','picklistId','picklistCode'].some(field=>previous[field]!==options[0][field])){
+      fail('select a current picklist choice',{code:'PICKLIST_CHOICE_REQUIRED',fields:[m.virt_field_name]});
+     }
+     const label=operationWriteLabel?.(question,options[0]);
      if(!label)fail(`carried mandatory answer ${m.virt_field_name} has no verified write label`,{code:'LOOKUP_WRITE_LABEL_UNAVAILABLE',fields:[m.virt_field_name]});
      if(m.virt_field_name==='HUD_RELATIONTOHOH')checkObservedRole(recorded);
      return {question_id:m.question_id,question_type:m.question_type,virt_field_name:m.virt_field_name,answer_value:label,expected:String(recorded)};
@@ -544,6 +611,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     if(m.expected===''&&recorded!==null&&recorded!==undefined&&recorded!=='')fail(`not-applicable mandatory field ${m.virt_field_name} has a recorded value; answer it explicitly`,{code:'MANDATORY_CLEAR_CONFLICT',fields:[m.virt_field_name]});
     return m;
    });
+   if(!record)catalog.checkAll();
    // Validate closure targets before creating enrollment/review or submitting any answers.
    if(kind==='entry'&&record?.correctedScalars){
     const saved=await readSaved();
@@ -566,7 +634,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     const observed=await inspectStandaloneExit();
     if(!observed.found&&!record?.steps.exit)await exitUi.validateExit(exitInput);
    }
-   if(internal.preflight)requireCurrent();
+   if(internal.preflight){requireCurrent();internal.captureForms?.(discovered);}
    if(internal.preflight)return {assessmentCode:code,...(historicalDobAt?{historicalDobAt}:{}),...(historicalDobFrom?{historicalDobFrom}:{}),...(discovered.schemaRevision?{schemaRevision:discovered.schemaRevision}:{}),...(internal.pinSchema?{schemaHash}:{}),...(exitSchemaHash?{exitSchemaHash}:{})};
    if(changedIntent){
     if(record.assessmentCode!==code)fail('program assessment configuration changed');
@@ -575,6 +643,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      for(const journal of [entry,record]){
       journal.previousSchemaHashes=[...(journal.previousSchemaHashes??[]),journal.schemaHash];
       journal.schemaHash=schemaHash;
+      if(journal.catalogSnapshot)journal.catalogSnapshot=discovered;
      }
     }
     record.previousIntentHashes=[...(record.previousIntentHashes??[]),record.intentHash];
@@ -584,7 +653,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    const wasVerified=record?.stage==='verified';
    if(record&&historicalDobAt)record.historicalDobAt=historicalDobAt;
    if(record&&historicalDobFrom)record.historicalDobFrom=historicalDobFrom;
-   if(!record){record={version:1,key:input.key,kind,intentHash,schemaHash,...(historicalDobAt?{historicalDobAt}:{}),...(historicalDobFrom?{historicalDobFrom}:{}),...(legacyEntrySchemaHash?{legacyEntrySchemaHash}:{}),...(currentForms.schemaRevision?{formSnapshot:currentForms}:{}),...(exitSchemaHash?{exitSchemaHash}:{}),context:{clientId:input.clientId,providerId:context.providerId,type:context.type,entryDate:context.entryDate},assessmentCode:code,...(plan.race?{raceWrites:'standard'}:{}),...(yesNoWrites==='standard'?{yesNoWrites}:{}),answerWriteRoute:standardAnswers?'standard':'mobile',...(standardRowFields?{standardSubassessmentFields:[...standardRowFields]}:{}),stage:'pending',steps:{},rows:{},ends:plan.ends};records.push(record);}
+   if(!record){record={version:1,key:input.key,kind,intentHash,schemaHash,...(historicalDobAt?{historicalDobAt}:{}),...(historicalDobFrom?{historicalDobFrom}:{}),...(legacyEntrySchemaHash?{legacyEntrySchemaHash}:{}),...(discovered.schemaRevision?{formSnapshot:discovered}:{catalogSnapshot:discovered}),...(exitSchemaHash?{exitSchemaHash}:{}),context:{clientId:input.clientId,providerId:context.providerId,type:context.type,entryDate:context.entryDate},assessmentCode:code,...(plan.race?{raceWrites:'standard'}:{}),...(yesNoWrites==='standard'?{yesNoWrites}:{}),answerWriteRoute:standardAnswers?'standard':'mobile',...(standardRowFields?{standardSubassessmentFields:[...standardRowFields]}:{}),stage:'pending',steps:{},rows:{},ends:plan.ends};records.push(record);}
    if(kind==='interim'&&!internal.owner&&!record.reviewTarget&&(!matches.length||changedIntent)){
     record.reviewTarget={enrollmentKey:input.enrollmentKey,reviewDate:input.reviewDate};
    }
@@ -607,12 +676,13 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     if(matching.length!==1||matching[0].enrollmentId!==stableEnrollmentId||matching[0].projectExitDate!==null)return false;
     return recovery.verifyBlank();
    };
-   const step=async(name,inspect,submit,recovery)=>{
+   const step=async(name,inspect,submit,recovery,checkChoices)=>{
     let result=await inspect();const previous=record.steps[name];
     if(result.found){record.steps[name]={state:'verified',value:result.value};await persist();return result.value;}
     if(!previous&&wasVerified)throw new EnrollmentWorkflowError('verified step changed',{step:name});
     if(previous&&!await mayRetry(previous,result,recovery))throw new EnrollmentWorkflowError(previous.state==='verified'?'verified step changed':'uncertain write requires reconciliation',{step:name});
     requireCurrent();
+    checkChoices?.(result);
     record.steps[name]=previous?{...previous,replay401Attempted:true}:{state:'attempted',...(recovery?.operation===standardAnswerPost?{checkedStandardAnswers:true}:{})};
     await persist();
     let writeError, mobileRejection;
@@ -689,7 +759,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     // Prior attempts remain reconciliation-only, even when only part of a batch saved.
     if(!found&&!record.steps.scalars)assertScalarInsertable(source);
     return {found,value:plan.scalar.map(q=>q.virt_field_name)};
-   },()=>api.assessmentsMobile.addAnswer({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:at},body:plan.scalar}));
+   },()=>api.assessmentsMobile.addAnswer({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:at},body:plan.scalar}),undefined,()=>catalog.check(plan.scalar));
    // Race needs the standard endpoint's category text as well as its combination lookup.
    const mandatoryBody=mandatory.map(({expected,...q})=>q);
    const requiredFields=new Set(definition.questions.filter(q=>q.mandatory).map(q=>q.fieldName));
@@ -741,7 +811,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      const matchedOptional=new Set(plan.scalar.filter(q=>!requiredFields.has(q.virt_field_name)&&matches(q)).map(q=>q.virt_field_name));
      const body=[...explicitStandardBody.filter(q=>!matchedOptional.has(q.virt_field_name)),...mandatoryBody];
      return {found,blank,body,value:expected.map(q=>q.virt_field_name)};
-    },({body})=>api.assessments.create({path,query:{dateEffective:at},body}),recovery);
+    },({body})=>api.assessments.create({path,query:{dateEffective:at},body}),recovery,({body})=>catalog.check(expected.filter(q=>body.some(cell=>cell.question_id===q.question_id))));
    }
    // Group rows into one creation request. Partial success blocks resubmission until all rows reconcile.
    const writeRows=async(rows,standard)=>{
@@ -775,7 +845,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      return api.assessments.create({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:at},body});
     }
     return api.assessmentsMobile.addAnswer({path:{clientId:input.clientId,assessmentCode:code},query:{dateEffective:at},body:[...grouped.values()]});
-   },recovery);
+   },recovery,({missing})=>catalog.check([...missing.flatMap(row=>row.encoded),...(standard?requiredExpected:[])]));
    };
    if(plan.rows.length)record.rows={...record.rows,...await writeRows(mobileRows,false),...await writeRows(plan.rows.filter(r=>r.body),true)};
    // DOB owns its own durable attempt journal. Run last so later assessment writes
@@ -917,7 +987,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
       if(blankMember)hasBlankMember=true;
      }
      if(existing&&(existing.enrollmentId!==r.target.enrollmentId||canonical(existing.context)!==canonical(context)||existing.schemaHash!==schemaHash))fail('adopted enrollment identity or configuration changed');
-     prepared.push(existing??{version:1,key:household?memberKey(input.key,r.target.clientId):input.key,kind:'entry',adopted:true,intentHash,schemaHash,...(discovered.schemaRevision?{formSnapshot:discovered}:{}),context,enrollmentId:r.target.enrollmentId,assessmentCode:discovered.entry.assessment.code,stage:'verified',steps:{enrollment:{state:'verified',value:r.target.enrollmentId}},rows:{},ends:[]});
+     prepared.push(existing??{version:1,key:household?memberKey(input.key,r.target.clientId):input.key,kind:'entry',adopted:true,intentHash,schemaHash,...(discovered.schemaRevision?{formSnapshot:discovered}:{catalogSnapshot:discovered}),context,enrollmentId:r.target.enrollmentId,assessmentCode:discovered.entry.assessment.code,stage:'verified',steps:{enrollment:{state:'verified',value:r.target.enrollmentId}},rows:{},ends:[]});
     }
     if(hasBlankMember&&!identifiedHead)fail('adoption requires the original enrollment head relationship');
     const wasVerified=household?group?.stage==='verified':prior.get(input.clientId)?.stage==='verified';
@@ -1069,11 +1139,13 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    const toMember=m=>['entry','addition'].includes(kind)?{key:memberKey(input.key,m.clientId),clientId:m.clientId,providerId:context.providerId,type:context.type,entryDate:context.entryDate,assessment:m.assessment}:{key:memberKey(input.key,m.clientId),enrollmentKey:memberKey(catalog[m.clientId].entryKey,m.clientId),clientId:m.clientId,...(kind==='exit'?{exitDate:input.exitDate}:{reviewDate:input.reviewDate}),assessment:m.assessment};
    // Validate every member before any record mutation. The same client locks cover
    // preflight and execution, including overlaps with the single-client workflow.
-   const memberEvidence=clientId=>({expectedRevision:record?.memberRevisions?.[clientId],historicalDobAt:record?.memberDobHistory?.[clientId],historicalDobFrom:record?.memberDobFrom?.[clientId]});
+   const memberForms={...record?.memberForms};
+   const expectedExits=new Map(ids.map((id,i)=>[id,record?.exitSchemas?.[i]?.exitSchemaHash]));
+   const memberEvidence=clientId=>({memberForms:memberForms[clientId],expectedExitHash:expectedExits.get(clientId),expectedRevision:record?.memberRevisions?.[clientId],historicalDobAt:record?.memberDobHistory?.[clientId],historicalDobFrom:record?.memberDobFrom?.[clientId]});
    const entryRoles=new Set();
    const preflight=[];
    for(const member of input.members){
-    preflight.push(await run(kind==='addition'?'entry':kind,toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,preflight:true,checkConcurrent:!record?.attachmentAttempted,recordEntryRole:()=>entryRoles.add(member.clientId),...memberEvidence(member.clientId),...(kind==='addition'?{pinSchema:true}:{})}));
+    preflight.push(await run(kind==='addition'?'entry':kind,toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,preflight:true,captureForms:forms=>{memberForms[member.clientId]=forms;},checkConcurrent:!record?.attachmentAttempted,recordEntryRole:()=>entryRoles.add(member.clientId),...memberEvidence(member.clientId),...(kind==='addition'?{pinSchema:true}:{})}));
    }
    const memberDobHistory=Object.fromEntries(input.members.flatMap((member,i)=>preflight[i].historicalDobAt?[[member.clientId,preflight[i].historicalDobAt]]:[]));
    const memberDobFrom=Object.fromEntries(input.members.flatMap((member,i)=>preflight[i].historicalDobFrom?[[member.clientId,preflight[i].historicalDobFrom]]:[]));
@@ -1082,7 +1154,8 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    if(kind==='exit'&&record?.exitSchemas&&canonical(record.exitSchemas)!==canonical(preflight))fail('exit assessment configuration changed');
    if(nativeGroupId!==undefined){context.groupId=nativeGroupId;context.householdSource='native-enrollment';entry.context.groupId=nativeGroupId;entry.context.householdSource='native-enrollment';if(record){record.context.groupId=nativeGroupId;record.context.householdSource='native-enrollment';}}
    const wasVerified=record?.stage==='verified';
-   if(!record){record={version:1,key:input.key,kind,intentHash,context,...(input.enrollmentKey?{enrollmentKey:input.enrollmentKey}:{}),clientIds:ids,stage:'pending',members:{},...(Object.keys(memberRevisions).length?{memberRevisions}:{}),...(kind==='exit'?{exitSchemas:preflight}:kind==='addition'?{entrySchemas:preflight}:{})};records.push(record);}
+   if(!record){record={version:1,key:input.key,kind,intentHash,context,...(input.enrollmentKey?{enrollmentKey:input.enrollmentKey}:{}),clientIds:ids,stage:'pending',members:{},memberForms,...(Object.keys(memberRevisions).length?{memberRevisions}:{}),...(kind==='exit'?{exitSchemas:preflight}:kind==='addition'?{entrySchemas:preflight}:{})};records.push(record);}
+   record.memberForms=memberForms;
    if(Object.keys(memberDobHistory).length)record.memberDobHistory=memberDobHistory;
    if(Object.keys(memberDobFrom).length)record.memberDobFrom=memberDobFrom;
    const persist=()=>store.write(householdScope(input.headClientId),structuredClone(records));await persist();
