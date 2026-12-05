@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.3 - 2026-12-05
 
 - Resume a standard Entry row correction after a recorded HTTP 401 on deactivation. Same-key retries reuse the verified replacement (#34).
 - Allow individual and household reviews and exits to proceed when unrelated picklist options change. Verify legacy form snapshots against the original journal hash (#35).
