@@ -130,6 +130,22 @@ Add a revision at rollout and retain the old one for backdated work. Capture the
 
 Pin each member's plan using its discovery's `schemaRevision`. A recognized schema error triggers one read-only refresh of the affected phase and its provider defaults. On `FORM_REVISION_CHANGED`, use `error.discovery` to rebuild a plan if the operation has not started. After a possible write, resume with the original key and intent. The workflow uses the original journal for reconciliation and blocks new submissions against a changed form.
 
+#### When a picklist changes between Entry and a review or exit
+
+Provider lists and other lookup catalogs can change while the enrollment stays open. An unused option can be added, removed, renamed or reordered without invalidating the Entry. For new writes the workflow resolves the selected options against the current catalog. When reconciling an attempted write it uses the original choice and reads back the stored answer.
+
+`PICKLIST_CHOICE_REQUIRED` identifies the affected fields in `error.fields`. For a new operation, use current discovery to choose a valid option and rebuild the plan. For a partially written operation, retain the original key, intent and store while reconciling its recorded steps. Changing the intended answer on a pending operation requires a supported recovery path, such as [replanning a proven unsubmitted standalone Interim Review](#replan-an-unsubmitted-standalone-interim-review).
+
+For an older verified Entry whose journal contains only a schema hash, supply `readLegacyFormSnapshot` if discovery can no longer reproduce the original hash. The callback receives `clientId`, `providerId`, `type`, `entryDate` and `schemaHash`. Return the discovery you saved for that Entry. For an older pending exit, the callback also receives `exitSchemaHash`. Use both hashes to retrieve the matching `discoverExit` result. The SDK verifies the archived discovery against the journal and compares its question structure with the current forms before proceeding.
+
+```ts
+const workflow = createEnrollmentWorkflow({
+  ...dependencies,
+  readLegacyFormSnapshot: ({schemaHash, exitSchemaHash}) =>
+    savedDiscoveries.getByHash(schemaHash, exitSchemaHash),
+});
+```
+
 #### Choosing discovery after a restart
 
 Read `getStatus({clientId,key})` or `getHouseholdStatus({headClientId,key})` before rebuilding a plan. Both read the local journal. A missing key returns `null`. For a pending or verified operation, `durableDiscovery: true` means the operation captured form revisions. Legacy operations omit the field. An existing Interim Review has its own mode, even when its enrollment used legacy discovery.
@@ -196,6 +212,8 @@ Scalars use the standard assessment endpoint, which supports same-date updates. 
 By default, a changed row is appended through `enrollments.updateEntryAssessment` on the existing enrollment. The SDK copies untouched answers, sends lookup labels, and compares the resulting recordset in the current, Entry-dated, and enrollment-scoped reads. These reads use the configured credentials. An administrator can complete the correction with the existing login. The SDK then deactivates the original through mobile and verifies that its neighbors and the replacement are intact. Read the active ID from `corrected.recordsetIds[originalEntryRowKey]`. Replaying the registration, original enrollment, or correction follows the active binding.
 
 To check what a specific provider can see, optionally supply `verifyReplacementVisibility`. It receives the client, enrollment, writing provider, assessment, parent field, and original and replacement IDs. When configured, it must return `true` before deactivation. If a correction stopped at this check, resume with the same key and store to reuse the saved replacement. An uncertain append or deactivation stays pending until readback establishes its outcome. Use `(await workflow.getStatus({clientId, key: correctionKey}))?.rowReplacements` to inspect the verified replacement ID and the journaled deactivation state (`pending`, `attempted` or `verified`).
+
+If WellSky returned HTTP 401 on the original row’s deactivation POST, restore authentication and call `correctEntry` with the same key, intent and store. The journal must show the verified append and the authentication rejection for that specific POST. The SDK rechecks the enrollment and provider, both recordset IDs, the saved answers and neighboring rows. If the original is still active and those checks pass, it retries only deactivation once. If the original is already gone, it verifies the saved replacement and updates the logical row key. Timeouts and lost acknowledgements still require reconciliation. A 401 on a later read cannot authorize a write.
 
 For integrations that require the existing recordset ID, `rowWriteMode: 'mobile-in-place'` explicitly selects the legacy route and its writing-provider visibility. An existing mobile correction journal keeps that route on replay. If an older mobile write returned HTTP 200 and reads still show the original value, use the [rejected correction procedure](#resolve-a-rejected-correction) when independent evidence establishes non-application. Once resolved, start a standard replacement with a new correction key.
 

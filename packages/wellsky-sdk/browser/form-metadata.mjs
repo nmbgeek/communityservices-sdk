@@ -1,3 +1,4 @@
+import {questionStructure} from './enrollment-catalog.mjs';
 import {buildAssessmentDefinition, configuredAssessmentQuestions, createCatalogWriteLabelResolver, flattenQuestions} from '../dist/esm/index.js';
 
 // The browser only exposes the currently published defaults and labels. Older
@@ -45,8 +46,7 @@ export function createFormMetadataCache({config, api, discovery, enrollmentSessi
   async function readForm(input, assessment, effectiveDate) {
     const sources = await readSources(input, assessment, effectiveDate);
     const definition = buildAssessmentDefinition({...sources, configuredOnly:true});
-    if (definition.unresolvedPicklists.length) fail('assessment metadata incomplete');
-    return {assessment,definition,genericSchema:genericFormHash(sources.generic,hash)};
+    return {assessment,definition,genericSchema:genericFormHash(sources.generic,hash),genericStructure:genericStructureHash(sources.generic,hash)};
   }
   async function readLabels(clientId, forms) {
     const ids = new Set();
@@ -61,8 +61,10 @@ export function createFormMetadataCache({config, api, discovery, enrollmentSessi
     for (const {definition} of forms) createCatalogWriteLabelResolver(definition,catalog);
     return catalog.values.filter(row => ids.has(row.optionId)).map(({optionId,picklistId,code,name}) => ({optionId,picklistId,code,name}));
   }
-  async function resolve(input, phases, refreshPhase) {
+  async function readCached(input, phases, refreshPhase) {
     const {scope,period,locations,at} = select(input);
+    const catalogOnly=refreshPhase?.startsWith('catalog-');
+    if(catalogOnly)refreshPhase=refreshPhase.slice('catalog-'.length);
     return store.withLock(scope, async () => {
       const records = await store.read(scope);
       if (!Array.isArray(records) || records.length > 1 || records.length && records[0]?.checksum !== hash([scope,records[0]?.data])) throw new Error('Invalid form metadata store record');
@@ -70,7 +72,7 @@ export function createFormMetadataCache({config, api, discovery, enrollmentSessi
       const fill = !data || refreshPhase || phases.some(phase => !data.forms[phase]);
       if (fill) {
         if (period !== periods.findLast(item => item.start <= new Date().toISOString())) fail('no captured definition for this form revision', {code:'FORM_REVISION_UNAVAILABLE'});
-        const needsDefaults = !data || refreshPhase || phases.some(phase => !data.defaults[phase]);
+        const needsDefaults = !data || refreshPhase && !catalogOnly || phases.some(phase => !data.defaults[phase]);
         const selected = needsDefaults ? await defaults(input.providerId, locations) : data.defaults;
         const forms = {...data?.forms};
         const formKey = assessment => JSON.stringify([assessment.assessmentId,assessment.code]);
@@ -100,8 +102,8 @@ export function createFormMetadataCache({config, api, discovery, enrollmentSessi
       }
       const result = {formRevision:period.id}, signature = [], usedIds = new Set();
       for (const phase of phases) {
-        const {assessment,definition,genericSchema} = data.forms[phase];
-        result[phase] = {assessment,genericSchema,definition:{...definition,effectiveDate:at}};
+        const {assessment,definition,genericSchema,genericStructure} = data.forms[phase];
+        result[phase] = {assessment,genericSchema,genericStructure,definition:{...definition,effectiveDate:at}};
         for (const {question} of flattenQuestions(definition.questions)) for (const option of question.options) usedIds.add(option.id);
         const override = writeLabel && flattenQuestions(definition.questions).filter(({question}) => question.questionType === 'lookup')
           .flatMap(({question}) => question.options.map(option => writeLabel(question,option) ?? null));
@@ -117,6 +119,17 @@ export function createFormMetadataCache({config, api, discovery, enrollmentSessi
       if (fill) await store.write(scope,[{data,checksum:hash([scope,data])}]);
       return structuredClone(result);
     });
+  }
+  async function resolve(input, phases, refreshPhase) {
+    try { return await readCached(input, phases, refreshPhase); }
+    catch (error) {
+      // Option IDs are shared by forms. A reassigned ID can invalidate the
+      // saved catalog of another phase even when just this phase was refreshed.
+      if (refreshPhase?.startsWith('catalog-') && error.operation === 'incomplete or mismatched picklist label catalog') {
+        return readCached(input, phases, 'catalog-all');
+      }
+      throw error;
+    }
   }
   // Derive both projections from the same source reads. The historical questions
   // exist only in this check and must never enter the shared metadata store.
@@ -145,7 +158,8 @@ export function createFormMetadataCache({config, api, discovery, enrollmentSessi
     const {scope} = select(input);
     await store.withLock(scope, () => store.write(scope,[]));
   }
-  return {resolve,invalidate,reconstructLegacyEntry};
+  const isCurrent=input=>select(input).period===periods.findLast(item=>item.start<=new Date().toISOString());
+  return {resolve,invalidate,reconstructLegacyEntry,isCurrent};
 }
 
 // Historical answer rows can also overwrite metadata on a configured question.
@@ -172,4 +186,8 @@ export function isFormDrift(error) {
 // verification. Ignore answer rows when checking that its form is still current.
 export function genericFormHash(generic, hash) {
   return hash(configuredAssessmentQuestions(generic));
+}
+
+export function genericStructureHash(generic,hash) {
+  return hash(questionStructure(configuredAssessmentQuestions(generic)));
 }

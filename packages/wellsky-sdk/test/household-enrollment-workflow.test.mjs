@@ -66,6 +66,28 @@ test('household entry and review retain distinct member identities and member-sp
  assert.deepEqual(f.counts,{entry:1,attach:1,review:1,scalar:4,rows:2});
 });
 
+test('an unrelated provider added to a nested picklist permits household reviews and exits',async()=>{
+ const f=fixture(),getDefinition=f.api.assessments.getDefinition;
+ const provider=(id,name)=>({id,code:'P'+id,name,picklistId:42,picklistCode:'PROVIDERS',displayOrder:id,hudVisibility:null});
+ const providers=[provider(101,'Original provider')];
+ f.api.assessments.getDefinition=async input=>{
+  const definition=await getDefinition(input);
+  const parent=definition.questions.find(q=>q.fieldName==='ROWS');
+  parent.children.push(question(7,'VERIFIED_BY','lookup',{picklistId:42,options:structuredClone(providers)}));
+  return definition;
+ };
+ const worker=f.workflow();
+ await worker.createHouseholdEnrollment(entryInput());
+ providers.push(provider(102,'New provider'));
+ const review=await worker.createHouseholdInterim(interimInput());
+ assert.deepEqual(review.members.map(m=>m.reviewId),[61,62]);
+ const exit=await worker.exitHousehold(exitInput());
+ assert.deepEqual(exit.members.map(m=>m.enrollmentId),[50,52]);
+ assert.equal((await worker.exitHousehold(exitInput())).outcome,'already-present');
+ assert.equal(f.counts.review,1);
+ assert.equal(f.exitCounts.save,1);
+});
+
 test('adopting a manual household preserves per-member dates and enables the existing exit workflow',async()=>{
  const f=fixture();await f.workflow().createHouseholdEnrollment(entryInput());f.entries.find(e=>e.clientId===2).projectStartDate=reviewDate;f.journal.clear();
  const input={key:'manual',householdId:30,headClientId:1,members:f.entries.map(({clientId,enrollmentId})=>({clientId,enrollmentId}))},before=structuredClone(f.counts);
@@ -862,3 +884,39 @@ for(const scenario of ['active blank','scoped blank','blank head','missing quest
   assert.deepEqual(f.counts,before);
  });
 }
+
+test('a legacy household exit can prove its saved member exit hashes after the native save',async()=>{
+ const faults={exitMetadata:structuredClone(metadata)},f=fixture(faults);
+ const providers=[];
+ faults.exitMetadata[2].children.push(question(7,'VERIFIED_BY','lookup',{picklistId:20,options:providers}));
+ const provider=id=>({id,code:'P'+id,name:'Provider '+id,picklistId:20,picklistCode:'PROVIDERS',displayOrder:id,hudVisibility:null});
+ providers.push(provider(71));
+ await f.workflow().createHouseholdEnrollment(entryInput());
+ const snapshots=new Map();
+ for(const clientId of [1,2])snapshots.set(clientId,await f.workflow().discoverExit({clientId,providerId:2,type:'HUD',entryDate:exitDate}));
+ faults.exitDetailsReadFails=true;
+ await assert.rejects(f.workflow().exitHousehold(exitInput()));
+ assert.equal(f.exitCounts.save,1);
+ const group=[...f.journal.values()].flat().find(j=>j.kind==='exit'&&j.exitSchemas);
+ assert.equal(group.exitStep,'attempted');
+ assert.deepEqual(group.members,{});
+ // 0.18.2 saved only the exit digest per member at group preflight.
+ for(const record of [...f.journal.values()].flat()){delete record.memberForms;delete record.catalogSnapshot;}
+ faults.exitDetailsReadFails=false;
+ providers.push(provider(72));
+ const before=structuredClone(f.counts);
+ await assert.rejects(f.workflow().exitHousehold(exitInput()),/exit assessment configuration changed/);
+ const requested=[];
+ const worker=createEnrollmentWorkflow({...f,readLegacyFormSnapshot:async lookup=>{
+  requested.push(lookup);return snapshots.get(lookup.clientId);
+ }});
+ const result=await worker.exitHousehold(exitInput());
+ assert.deepEqual(result.members.map(m=>m.enrollmentId),[50,52]);
+ assert.deepEqual(requested.map(r=>r.exitSchemaHash),group.exitSchemas.map(s=>s.exitSchemaHash));
+ assert.equal(f.exitCounts.save,1);
+ assert.equal(f.counts.scalar,before.scalar+2);
+ const after=structuredClone(f.counts);
+ assert.equal((await worker.exitHousehold(exitInput())).outcome,'already-present');
+ assert.deepEqual(f.counts,after);
+ assert.equal(f.exitCounts.save,1);
+});

@@ -110,6 +110,68 @@ function exitFixture(faults={}) {
  return {...f,exit,details,exitCounts:counts,enrollmentSession,exitUi,workflow:(options={})=>f.workflow({enrollmentSession,exitUi,...options})};
 }
 
+test('an individual exit accepts unrelated nested lookup catalog changes and replays without another exit',async()=>{
+ const f=exitFixture(),workflow=f.workflow();
+ await workflow.createEnrollment(entryInput());
+ const lookup=f.metadata.find(q=>q.fieldName==='ROWS').children.find(q=>q.fieldName==='TYPE');
+ lookup.options.push(option(99,'UNUSED'));
+ const result=await workflow.exitEnrollment(exitInput());
+ assert.equal(result.enrollmentId,50);
+ lookup.options.at(-1).name='Renamed unused option';
+ assert.equal((await workflow.exitEnrollment(exitInput())).outcome,'already-present');
+ assert.equal(f.exitCounts.saves,1);
+});
+
+test('a hash-only 0.15.4 Entry can exit after catalog drift using its matching saved discovery',async()=>{
+ const f=exitFixture(),{clientId,providerId,type,entryDate}=entryInput();
+ const saved=await f.workflow().discover({clientId,providerId,type,entryDate});
+ await f.workflow().createEnrollment(entryInput());
+ const scope=JSON.stringify([f.api.tenant,'enrollment-workflow',clientId]);
+ const entry=JSON.parse(await readFile(new URL('./fixtures/v0.15.4-catalog-entry.json',import.meta.url),'utf8'));
+ f.journal.set(scope,[structuredClone(entry)]);
+ const lookup=f.metadata.find(q=>q.fieldName==='ROWS').children.find(q=>q.fieldName==='TYPE');
+ lookup.options.push(option(99,'UNUSED'));
+ const changed=await f.workflow().discover({clientId,providerId,type,entryDate});
+ const mismatch=f.workflow({readLegacyFormSnapshot:async()=>changed});
+ await assert.rejects(mismatch.exitEnrollment(exitInput()),{code:'PROGRAM_ASSESSMENT_CONFIGURATION_CHANGED'});
+ assert.equal(f.exitCounts.saves,0);
+ const worker=f.workflow({readLegacyFormSnapshot:async target=>{
+  assert.equal(target.clientId,clientId);
+  assert.equal(target.schemaHash,entry.schemaHash);
+  return structuredClone(saved);
+ }});
+ const previousPicklist=lookup.picklistId;
+ lookup.picklistId=42;
+ await assert.rejects(worker.exitEnrollment(exitInput()),{code:'PROGRAM_ASSESSMENT_CONFIGURATION_CHANGED'});
+ assert.equal(f.exitCounts.saves,0);
+ lookup.picklistId=previousPicklist;
+ const result=await worker.exitEnrollment(exitInput());
+ assert.equal(result.enrollmentId,entry.enrollmentId);
+ assert.equal(f.exitCounts.saves,1);
+});
+
+test('a hash-only attempted exit uses its archived exit hash before reconciling a lost save',async()=>{
+ const f=exitFixture({noExitCommit:true}),input=exitInput();
+ await f.workflow().createEnrollment(entryInput());
+ const saved=await f.workflow().discoverExit({clientId:1,providerId:2,type:'HUD',entryDate:input.exitDate});
+ await assert.rejects(f.workflow().exitEnrollment(input),/uncertain write/);
+ const pending=[...f.journal.values()].flat().find(record=>record.key===input.key);
+ delete pending.catalogSnapshot;
+ assert.equal(pending.steps.exit.state,'attempted');
+ f.metadata.find(q=>q.fieldName==='ROWS').children[0].options.push(option(99,'UNUSED'));
+ Object.assign(f.exit,{projectExitDate:input.exitDate,destination:input.destination,reasonForLeaving:input.reasonForLeaving});
+ const wrong=structuredClone(saved);
+ wrong.exit.definition.questions[0].description='Different exit question';
+ const worker=archived=>f.workflow({readLegacyFormSnapshot:async target=>{
+  assert.equal(target.exitSchemaHash,pending.exitSchemaHash);
+  assert.equal(target.schemaHash,pending.schemaHash);
+  return archived;
+ }});
+ await assert.rejects(worker(wrong).exitEnrollment(input),{code:'PROGRAM_ASSESSMENT_CONFIGURATION_CHANGED'});
+ assert.equal((await worker(saved).exitEnrollment(input)).enrollmentId,50);
+ assert.equal(f.exitCounts.saves,1);
+});
+
 test('standalone exit verifies metadata and assessment, with no household journal or API',async()=>{
  for(const subgroup of [undefined,'singleton-subgroup']){
   const f=exitFixture({subgroup});await f.workflow().createEnrollment(entryInput());
@@ -491,6 +553,77 @@ test('standard Entry row replacement never resends an uncertain deactivation',as
  assert.equal(f.appends.length,1);
  assert.deepEqual((await f.workflow().getStatus({clientId:1,key:f.entry.key})).recordsetIds,created.recordsetIds);
 });
+
+for(const scenario of ['recorded 401','0.18.2 journal','already deactivated','second 401','lost retry response',
+ 'timeout','wrong operation','replacement changed','scoped mismatch','incomplete dated response','incomplete mobile response',
+ 'provider changed','journal enrollment changed','optional visibility check']) {
+ test('standard Entry deactivation recovery: '+scenario,async()=>{
+  const f=rowReplacementFixture(),created=await f.workflow().createEnrollment(f.entry);
+  const original=created.recordsetIds.a,remove=f.api.assessmentsMobile.addAnswer;
+  let attempts=0;
+  f.api.assessmentsMobile.addAnswer=async request=>{
+   assert.deepEqual(request.body[0].subAssessmentQuestionAnswers,[{recordset_id:original,isDeleted:true,subAssessments:[]}]);
+   if(++attempts===1){
+    if(scenario==='timeout')throw Object.assign(Error('timed out'),{kind:'timeout'});
+    throw new AuthError(scenario==='wrong operation'?standardAnswerPost:mobileRowPost,401);
+   }
+   if(scenario==='second 401')throw new AuthError(mobileRowPost,401);
+   if(scenario==='lost retry response')throw Error('connection lost');
+   return remove(request);
+  };
+  const resume=()=>f.workflow().correctEntry(f.correction);
+  await assert.rejects(resume(),{code:'ENTRY_CORRECTION_UNCERTAIN'});
+  const replacement=f.rows.at(-1).recordset_id;
+  const correction=[...f.journal.values()].flat().find(r=>r.key===f.correction.key);
+  assert.equal(correction.steps['append:'+original].state,'verified');
+  assert.equal(correction.rowPlans[0].replacementId,replacement);
+  assert.deepEqual(f.deactivations,[]);
+  if(scenario==='0.18.2 journal')correction.steps['deactivate:'+original]={state:'attempted',failure:{status:401,kind:'auth'}};
+  if(scenario==='already deactivated')f.rows.splice(f.rows.findIndex(r=>r.recordset_id===original),1);
+  if(scenario==='replacement changed')f.rows.at(-1).sub_assessment_list.find(c=>c.virt_field_name==='AMOUNT').answer_value='7';
+  if(scenario==='scoped mismatch'){
+   const get=f.api.enrollments.getAssessment;
+   f.api.enrollments.getAssessment=async r=>{
+    const data=await get(r),parent=data.find(q=>q.virt_field_name==='ROWS');
+    parent.sub_assessment_answer_list=parent.sub_assessment_answer_list.filter(row=>row.recordset_id!==replacement);
+    return data;
+   };
+  }
+  if(scenario==='incomplete dated response'){
+   const get=f.api.assessments.get,dated=Date.parse(entryDate)+1000;
+   f.api.assessments.get=async r=>Date.parse(r.query?.dateEffective)===dated?{value:await get(r),'@odata.nextLink':'more'}:get(r);
+  }
+  if(scenario==='incomplete mobile response'){
+   const get=f.api.assessmentsMobile.getAnswers;
+   f.api.assessmentsMobile.getAnswers=async r=>({value:await get(r),'@odata.nextLink':'more'});
+  }
+  if(scenario==='provider changed'){
+   const read=f.enrollmentSession.readEnrollment;
+   f.enrollmentSession.readEnrollment=async r=>({...await read(r),providerId:999});
+  }
+  if(scenario==='journal enrollment changed')correction.enrollmentId++;
+  if(scenario==='optional visibility check'){
+   const checks=[];
+   const workflow=f.workflow({verifyReplacementVisibility:async target=>{checks.push(target);return false;}});
+   await assert.rejects(workflow.correctEntry(f.correction),{code:'ENTRY_REPLACEMENT_VISIBILITY_UNVERIFIED'});
+   assert.deepEqual(checks,[{...f.target,originalRecordsetId:original,replacementRecordsetId:replacement}]);
+   assert.equal(attempts,1);
+  }
+  if(['recorded 401','0.18.2 journal','already deactivated','optional visibility check'].includes(scenario)){
+   assert.deepEqual((await resume()).recordsetIds,{...created.recordsetIds,a:replacement});
+   assert.equal((await resume()).outcome,'already-present');
+   assert.equal((await f.workflow().createEnrollment(f.entry)).recordsetIds.a,replacement);
+   assert.equal(attempts,scenario==='already deactivated'?1:2);
+   assert.deepEqual(f.deactivations,scenario==='already deactivated'?[]:[original]);
+  }else{
+   for(let i=0;i<3;i++)await assert.rejects(resume());
+   assert.equal(attempts,['lost retry response','second 401'].includes(scenario)?2:1);
+   assert.deepEqual(f.deactivations,[]);
+   assert.equal((await f.workflow().getStatus({clientId:1,key:f.entry.key})).recordsetIds.a,original);
+  }
+  assert.equal(f.appends.length,1);
+ });
+}
 
 test('standard Entry row replacement leaves ambiguous or enrollment-invisible new rows pending on replay',async()=>{
  for(const failure of ['duplicate','missing-scoped']){
@@ -1269,7 +1402,7 @@ test('a rejected assessment write refreshes changed labels once and preserves th
   assert.equal(error.code,'FORM_REVISION_CHANGED');assert.equal(error.committed,'unknown');
   assert.equal(error.discovery.writeLabels.values[0].name,'New verified label');return true;
  });
- assert.deepEqual([f.calls.catalog,f.calls.mobile,f.calls.labels],[2,3,2]);
+ assert.deepEqual([f.calls.catalog,f.calls.mobile,f.calls.labels],[2,4,3]);
  await assert.rejects(f.worker().createEnrollment(input),e=>e.committed==='unknown' && e.step==='scalars');
  assert.equal(sends,1);
 });
@@ -1722,3 +1855,124 @@ for(const scenario of ['unsubmitted','legacy key','added optional group','change
   }else assert.equal(after.schemaHash,oldHash);
  });
 }
+
+test('a catalog change reconciles a committed lookup under its original ID and writes unsent rows with current labels',async()=>{
+ const f=fixture(),sent=installStandardRowWriter(f),input=entryInput();
+ const scalar=question(20,'CHOICE','lookup',{options:[option(31,'ORIGINAL')]});
+ f.metadata.push(scalar);input.assessment.answers.CHOICE={option:{code:'ORIGINAL'}};
+ const worker=()=>f.workflow({standardAssessmentWrites:true,writeLabel:(_q,o)=>o.name});
+ const create=f.api.assessments.create,read=f.api.assessments.get;
+ let offline=false;
+ f.api.assessments.create=async args=>{await create(args);offline=true;throw Error('lost acknowledgement');};
+ f.api.assessments.get=async args=>{if(offline)throw Error('read temporarily unavailable');return read(args);};
+ await assert.rejects(worker().createEnrollment(input),e=>e.committed==='unknown');
+ assert.equal(sent.bodies.length,1);
+ scalar.options=[option(99,'ORIGINAL')];
+ const type=f.metadata.find(q=>q.fieldName==='ROWS').children[0];
+ type.options[0].name='New exact name';
+ offline=false;f.api.assessments.create=create;
+ const result=await worker().createEnrollment(input);
+ assert.equal(result.enrollmentId,50);
+ assert.equal(sent.bodies.length,2);
+ assert.deepEqual(f.history.filter(r=>r.field==='CHOICE').map(r=>r.value),['31']);
+ assert.ok(sent.bodies[1][0].subAssessmentQuestionAnswers.some(row=>row.subAssessments.some(c=>c.answer_value==='New exact name')));
+ assert.equal((await worker().createEnrollment(input)).outcome,'already-present');
+ assert.equal(sent.bodies.length,2);
+});
+
+test('an unsent row with a removed, reassigned or ambiguous choice requests that field after a partial write',async()=>{
+ for(const mode of ['removed','reassigned','ambiguous','duplicate-label']){
+  const f=fixture(),sent=installStandardRowWriter(f),input=entryInput();
+  const worker=()=>f.workflow({standardAssessmentWrites:true,writeLabel:(_q,o)=>o.name});
+  const create=f.api.assessments.create,read=f.api.assessments.get;
+  let offline=false;
+  f.api.assessments.create=async args=>{await create(args);offline=true;throw Error('lost acknowledgement');};
+  f.api.assessments.get=async args=>{if(offline)throw Error('read temporarily unavailable');return read(args);};
+  await assert.rejects(worker().createEnrollment(input),e=>e.committed==='unknown');
+  const type=f.metadata[2].children[0];
+  if(mode==='removed')type.options=type.options.slice(1);
+  if(mode==='reassigned')type.options[0]={...type.options[0],id:61};
+  if(mode==='ambiguous')type.options.push({...option(61,'A'),name:'A2'});
+  if(mode==='duplicate-label')type.options.push({...option(61,'OTHER'),name:'A'});
+  offline=false;f.api.assessments.create=create;
+  await assert.rejects(worker().createEnrollment(input),e=>e.code==='PICKLIST_CHOICE_REQUIRED'&&e.fields.includes('TYPE'),mode);
+  assert.equal(sent.bodies.length,1,mode);assert.equal(f.rows.length,0);
+  const status=await worker().getStatus({key:input.key,clientId:1});
+  assert.ok(status.steps.some(s=>s.name==='standardAnswers'&&s.state==='verified'));
+  assert.ok(!status.steps.some(s=>s.name==='standardRows'));
+ }
+});
+
+test('an unsent provider choice with a padded ID stops when the current catalog makes it ambiguous',async()=>{
+ const f=fixture(),sent=installStandardRowWriter(f),input=entryInput();
+ const provider=question(9,'VERIFIED_BY','provider',{options:[option(7,'FIRST')]});
+ f.metadata.find(q=>q.fieldName==='ROWS').children.push(provider);
+ for(const row of input.assessment.subassessments)row.answers.VERIFIED_BY={value:'007'};
+ const worker=()=>f.workflow({standardAssessmentWrites:true,writeLabel:(_q,o)=>o.name});
+ const create=f.api.assessments.create,read=f.api.assessments.get;
+ let offline=false;
+ f.api.assessments.create=async args=>{await create(args);offline=true;throw Error('lost acknowledgement');};
+ f.api.assessments.get=async args=>{if(offline)throw Error('read temporarily unavailable');return read(args);};
+ await assert.rejects(worker().createEnrollment(input),e=>e.committed==='unknown');
+ provider.options.push(option(7,'SECOND'));
+ offline=false;f.api.assessments.create=create;
+ await assert.rejects(worker().createEnrollment(input),e=>e.code==='PICKLIST_CHOICE_REQUIRED'&&e.fields.includes('VERIFIED_BY'));
+ assert.equal(sent.bodies.length,1);
+ assert.equal(f.rows.length,0);
+});
+
+test('a stale durable catalog refreshes an unused option without blocking a pinned interim',async()=>{
+ const f=cachedWorkflowFixture(),worker=f.worker();
+ await worker.createEnrollment(f.input());
+ const planDate={...f.context,entryDate:reviewDate},old=await worker.discover(planDate);
+ const mobile=f.api.assessmentsMobile.getAnswers,generic=f.api.assessments.get;
+ const add=rows=>{rows[0].picklist_value_list[0].disp_order=42;return rows;};
+ f.api.assessmentsMobile.getAnswers=async args=>add(await mobile(args));
+ f.api.assessments.get=async args=>add(await generic(args));
+ const review={key:'unused-catalog-change',clientId:1,enrollmentKey:f.input().key,reviewDate,
+  assessment:{schemaRevision:old.schemaRevision,...f.input().assessment}};
+ assert.equal((await worker.createInterim(review)).reviewId,60);
+ assert.equal(f.counts.review,1);
+ assert.notEqual((await worker.discover(planDate)).schemaRevision,old.schemaRevision);
+ assert.equal((await worker.createInterim(review)).outcome,'already-present');
+ assert.equal(f.counts.review,1);
+});
+
+test('a stale durable catalog reports a reassigned intended lookup before creating the enrollment',async()=>{
+ const f=cachedWorkflowFixture(),worker=f.worker(),input=f.input();
+ const old=await worker.discover(f.context);
+ input.assessment={schemaRevision:old.schemaRevision,answers:{CHOICE:{option:{code:'YES'}}},notApplicable:{ROWS:'Uncollected'}};
+ const mobile=f.api.assessmentsMobile.getAnswers,generic=f.api.assessments.get;
+ const reassign=rows=>{rows[0].picklist_value_list[0].code='SOMETHING_ELSE';return rows;};
+ f.api.assessmentsMobile.getAnswers=async args=>reassign(await mobile(args));
+ f.api.assessments.get=async args=>reassign(await generic(args));
+ // The SDK joins labels by ID and code. The current standard label is supplied with the new code.
+ const worker2=f.workflow({metadataCache:f.metadataCache,enrollmentSession:{readPicklistOptions:async({clientId})=>({
+  source:'gwt-rpc',tenant:f.api.tenant,clientId,count:1,values:[{optionId:10,picklistId:1,code:'SOMETHING_ELSE',name:'Other'}],
+ })}});
+ await assert.rejects(worker2.createEnrollment(input),e=>e.code==='PICKLIST_CHOICE_REQUIRED'&&e.fields.includes('CHOICE'));
+ assert.equal(f.counts.enrollment,0);
+});
+
+test('a mandatory carried lookup with a reassigned ID stops before creating an Interim',async()=>{
+ const f=standardFixture(),worker=f.standard();
+ await worker.createEnrollment(f.input);
+ const input={key:'carried-choice',clientId:1,enrollmentKey:f.input.key,reviewDate,assessment:structuredClone(f.input.assessment)};
+ delete input.assessment.answers.RELATION;
+ input.assessment.carryForward=['RELATION'];
+ const relation=f.metadata.find(q=>q.fieldName==='RELATION');
+ relation.options[0].code='SOMEONE_ELSE';
+ await assert.rejects(worker.createInterim(input),e=>e.code==='PICKLIST_CHOICE_REQUIRED'&&e.fields.includes('RELATION'));
+ assert.equal(f.counts.review,0);
+ assert.equal(f.standardBodies.length,1);
+});
+
+test('an enumerated provider field rejects a missing ID before the standard enrollment write',async()=>{
+ const f=fixture(),input=entryInput(),provider=f.metadata.find(q=>q.fieldName==='OPTIONAL');
+ Object.assign(provider,{questionType:'provider',picklistId:1,options:[option(71,'PROVIDER')]});
+ delete input.assessment.notApplicable.OPTIONAL;
+ input.assessment.answers.OPTIONAL={value:'72'};
+ const worker=f.workflow({standardAssessmentWrites:true,writeLabel:(_q,o)=>o.name});
+ await assert.rejects(worker.createEnrollment(input),e=>e.code==='PICKLIST_CHOICE_REQUIRED'&&e.fields.includes('OPTIONAL'));
+ assert.equal(f.counts.enrollment,0);
+});
