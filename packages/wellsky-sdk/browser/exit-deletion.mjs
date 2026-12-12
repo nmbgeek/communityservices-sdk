@@ -127,8 +127,20 @@ function reopened(exit) {
   };
 }
 
+// Pin the remaining subgroup, including its original exit details, plus all
+// unrelated rows. A full subgroup removal still matches the original receipt.
+function afterOne(state, selected) {
+  const exits = state.exits.map(exit => {
+    if (exit.enrollmentId === selected.enrollmentId) return reopened(exit);
+    if (!selected.enrollmentIds.includes(exit.enrollmentId)) return exit;
+    return {...exit, clientIds: exit.clientIds.filter(id => id !== selected.clientId),
+      enrollmentIds: exit.enrollmentIds.filter(id => id !== selected.enrollmentId)};
+  });
+  return hash([state.context, exits]);
+}
+
 /** Remove exit data for one exit subgroup and verify that its enrollments remain active. */
-export function createExitDeletion({ui, store}) {
+export function createExitDeletion({ui, store, confirmLinkedMembers = false}) {
   const connection = resolveUiConnection(ui?.connection);
   if (!['withLock', 'readEnrollment', 'confirmDelete'].every(key => typeof ui?.[key] === 'function') ||
       !['withLock', 'read', 'write'].every(key => typeof store?.[key] === 'function')) fail('ui-and-store-required');
@@ -181,7 +193,35 @@ export function createExitDeletion({ui, store}) {
           reopenedEnrollmentIds: [...entry.enrollmentIds], outcome};
       };
       const state = await read(target);
-      if (entry) return verify(state, entry.stage === 'verified' ? 'already-deleted' : 'reconciled');
+      // Some sites remove just the selected member. Only continue from a
+      // journaled, exact one-person transition. Never repeat a confirmation.
+      const digest = current => hash([current.context, current.exits]);
+      const continueGroup = async (current, outcome) => {
+        while (confirmLinkedMembers === true && entry.stage === 'attempted' && entry.nextState &&
+               digest(current) !== entry.expected && digest(current) === entry.nextState) {
+          const remaining = current.exits.filter(e => entry.enrollmentIds.includes(e.enrollmentId) && e.projectExitDate !== null);
+          if (!remaining.length || current.target.projectExitDate !== null) fail('unresolved-delete');
+          const {clientId, enrollmentId} = remaining[0];
+          const member = {clientId, enrollmentId, providerId};
+          const fresh = await read(member);
+          if (hash(fresh.exits) !== hash(current.exits) ||
+              hash(fresh.context.slice(1)) !== hash(current.context.slice(1))) fail('unresolved-delete');
+          const preview = describeExit(fresh, dayOnly);
+          if (preview.exitDate !== input.expectedExitDate ||
+              hash(preview.linkedEnrollmentIds) !== hash(remaining.map(e => e.enrollmentId))) fail('unresolved-delete');
+          let dispatched = false;
+          await ui.confirmDelete({...input, ...member, expectedEnrollmentIds: preview.linkedEnrollmentIds}, async () => {
+            if (dispatched) fail('second-delete-attempt');
+            entry.nextState = afterOne(current, fresh.target);
+            await store.write(scope, entries);
+            dispatched = true;
+          });
+          if (!dispatched) fail('adapter-did-not-journal');
+          current = await read(target);
+        }
+        return verify(current, outcome);
+      };
+      if (entry) return continueGroup(state, entry.stage === 'verified' ? 'already-deleted' : 'reconciled');
       const preview = describeExit(state, dayOnly);
       // A date-only confirmation can arrive after staff have already reopened the enrollment.
       if (!dayOnly || preview.exitDate !== null) {
@@ -203,6 +243,8 @@ export function createExitDeletion({ui, store}) {
         await ui.confirmDelete(input, async () => {
           if (attempted) fail('second-delete-attempt');
           entry = {version: 1, stage: 'attempted', keyHash, intentHash, expected, enrollmentIds};
+          if (confirmLinkedMembers === true && input.expectedExitDate && enrollmentIds.length > 1)
+            entry.nextState = afterOne(state, state.target);
           entries.push(entry);
           await store.write(scope, entries);
           attempted = true;
@@ -211,7 +253,7 @@ export function createExitDeletion({ui, store}) {
         failure = error;
       }
       if (!attempted) throw failure ?? new ExitDeletionError('adapter-did-not-journal');
-      return verify(await read(target), failure ? 'reconciled' : 'deleted');
+      return continueGroup(await read(target), failure ? 'reconciled' : 'deleted');
     }));
   };
   return {previewExit, deleteExit};

@@ -31,11 +31,19 @@ function fixture() {
         members: f.members, exits: f.exits,
       });
     },
-    async confirmDelete(_, beforeConfirm) {
+    async confirmDelete(selected, beforeConfirm) {
       await beforeConfirm();
       assert.equal(journal.at(-1).stage, 'attempted');
       confirms++;
-      for (let i = 0; i < f.commitCount; i++) f.exits[i] = open(f.members[i]);
+      if (f.oneAtATime) {
+        const index = f.members.findIndex(m => m.clientId === selected.clientId && m.enrollmentId === selected.enrollmentId);
+        assert.ok(index >= 0 && f.exits[index].projectExitDate);
+        f.exits[index] = open(f.members[index]);
+        for (const exit of f.exits.filter(e => e.exitSubgroupId === 'linked')) {
+          exit.clientIds = exit.clientIds.filter(id => id !== selected.clientId);
+          exit.enrollmentIds = exit.enrollmentIds.filter(id => id !== selected.enrollmentId);
+        }
+      } else for (let i = 0; i < f.commitCount; i++) f.exits[i] = open(f.members[i]);
       if (f.loseResponse) throw Error('response unavailable');
     },
   };
@@ -44,7 +52,7 @@ function fixture() {
     read: async () => structuredClone(journal),
     write: async (_, records) => { journal = structuredClone(records); },
   };
-  return Object.assign(f, {helper: () => createExitDeletion({ui, store}), count: () => confirms, journal: () => structuredClone(journal)});
+  return Object.assign(f, {helper: (confirmLinkedMembers = false) => createExitDeletion({ui, store, confirmLinkedMembers}), count: () => confirms, journal: () => structuredClone(journal)});
 }
 
 test('reopens the entire linked exit and preserves a separate exit from the same household', async () => {
@@ -229,5 +237,35 @@ test('UI scopes the trash to Edit Exit and journals before clicking Yes', {skip:
     }
   } finally {
     await browser.close();
+  }
+});
+
+test('opt-in member confirmations recover a lost read and preserve a separate same-day exit', async () => {
+  const f = fixture();
+  const other = structuredClone(f.exits[2]);
+  const confirmed = {...input, expectedExitDate: '2026-02-02', expectedEnrollmentIds: [50, 51]};
+  f.unavailable = f.oneAtATime = true;
+  await assert.rejects(f.helper(true).deleteExit(confirmed), /read unavailable/);
+  f.unavailable = false;
+  await assert.rejects(f.helper().deleteExit(confirmed), {reason:'unresolved-delete'});
+  assert.equal(f.count(), 1);
+  f.loseResponse = true;
+  await assert.rejects(f.helper(true).deleteExit(confirmed), /response unavailable/);
+  assert.equal((await f.helper(true).deleteExit(confirmed)).outcome, 'reconciled');
+  assert.equal((await f.helper(true).deleteExit(confirmed)).outcome, 'already-deleted');
+  assert.equal(f.count(), 2);
+  assert.deepEqual(f.exits[2], other);
+});
+
+test('member confirmation stops on drift or an old receipt without an intermediate fingerprint', async () => {
+  for (const mode of ['separate','remaining','legacy']) {
+    const f = fixture();
+    f.unavailable = f.oneAtATime = true;
+    const confirmed = {...input, expectedExitDate:'2026-02-02'};
+    await assert.rejects(f.helper(mode !== 'legacy').deleteExit(confirmed), /read unavailable/);
+    f.unavailable = false;
+    if (mode !== 'legacy') f.exits[mode === 'separate' ? 2 : 1].destination = 'Changed';
+    await assert.rejects(f.helper(true).deleteExit(confirmed), {reason:'unresolved-delete'});
+    assert.equal(f.count(), 1);
   }
 });
