@@ -717,6 +717,7 @@ test('a correction permits catalog drift only on untouched subassessments with v
  lookup.picklistId=old;
  assert.deepEqual(f.counts,before);
  assert.equal((await f.workflow().correctEntry(input)).outcome,'verified');
+ lookup.options.push(option(100,'ANOTHER'));
  const after=structuredClone(f.counts);
  assert.equal((await f.workflow().correctEntry(input)).outcome,'already-present');
  assert.deepEqual(f.counts,after);
@@ -728,9 +729,15 @@ test('correction tolerates only empty retired lookups on untouched historical ro
  f.rows[0].sub_assessment_list.push(cell);
  const input={key:'correction',enrollmentKey:'entry-1',clientId:1,answers:{TOTAL:{value:12}}};
  const before=structuredClone(f.counts);
- for(const extra of [{answer_value:'1'},{answer_value_text:'old'},{answer_value_code:'old'},{question_id:4},{answer_value:undefined}]){
+ for(const extra of [{answer_value:'1'},{answer_value_text:'old'},{answer_value_code:'old'},{question_id:4},{question_id:1},{virt_field_name:'TOTAL'},
+  {virt_field_name:' '},{virt_field_name:42},{answer_value:undefined}]){
   f.rows[0].sub_assessment_list.splice(-1,1,{...cell,...extra});
   await assert.rejects(f.workflow().correctEntry(input),/correction row metadata incomplete/);
+ }
+ for(const duplicate of [{...cell,virt_field_name:'ANOTHER'},{...cell,question_id:100}]){
+  f.rows[0].sub_assessment_list.splice(-1,1,cell,duplicate);
+  await assert.rejects(f.workflow().correctEntry(input),/correction row metadata incomplete/);
+  f.rows[0].sub_assessment_list.pop();
  }
  f.rows[0].sub_assessment_list.splice(-1,1,cell);
  await assert.rejects(f.workflow().correctEntry({...input,subassessments:[{key:'a',parentField:'ROWS',answers:{AMOUNT:{value:2}}}]}),/correction row metadata incomplete/);
@@ -739,6 +746,51 @@ test('correction tolerates only empty retired lookups on untouched historical ro
  const after=structuredClone(f.counts);
  assert.equal((await f.workflow().correctEntry(input)).outcome,'already-present');
  assert.deepEqual(f.counts,after);
+});
+
+test('catalog drift requires trustworthy definitions at the original Entry date',async()=>{
+ const f=exitFixture();await f.workflow().createEnrollment(entryInput());
+ const entry=[...f.journal.values()].flat().find(r=>r.key==='entry-1');
+ const saved=entry.catalogSnapshot;
+ f.metadata.find(q=>q.fieldName==='ROWS').children[0].options.push(option(99,'UNUSED'));
+ const input={key:'correction',enrollmentKey:'entry-1',clientId:1,answers:{TOTAL:{value:12}}};
+ const before=structuredClone(f.counts);
+ for(const change of [
+  s=>{s.entry.definition.tenant='another-tenant';},s=>{s.entry.definition.assessmentCode='OTHER';},
+  s=>{s.formRevision='another-revision';},s=>{delete s.interim.definition.effectiveDate;},
+  s=>{s.entry.definition.questions[0].description='Changed in journal';},
+  ()=>{delete entry.catalogSnapshot;},
+ ]){
+  entry.catalogSnapshot=structuredClone(saved);change(entry.catalogSnapshot);
+  await assert.rejects(f.workflow().correctEntry(input),{code:'PROGRAM_ASSESSMENT_CONFIGURATION_CHANGED'});
+ }
+ assert.deepEqual(f.counts,before);
+});
+
+test('a blank retired lookup on an appended Entry row blocks deactivation and replay',async()=>{
+ const f=rowReplacementFixture(),created=await f.workflow().createEnrollment(f.entry);
+ const append=f.api.enrollments.updateEntryAssessment;
+ f.api.enrollments.updateEntryAssessment=async args=>{
+  await append(args);
+  f.rows.at(-1).sub_assessment_list.push({question_id:99,virt_field_name:'RETIRED',question_type:'lookup',answer_value:null});
+ };
+ for(let i=0;i<2;i++){
+  await assert.rejects(f.workflow().correctEntry(f.correction));
+  assert.ok(f.rows.some(row=>row.recordset_id===created.recordsetIds.a));
+  assert.equal(f.appends.length,1);
+  assert.deepEqual(f.deactivations,[]);
+ }
+});
+
+test('a neighboring historical row can expose a blank retired lookup during replacement',async()=>{
+ const f=rowReplacementFixture(),created=await f.workflow().createEnrollment(f.entry);
+ const neighbor=f.rows.find(row=>row.recordset_id===created.recordsetIds.b);
+ neighbor.sub_assessment_list.push({question_id:99,virt_field_name:'RETIRED',question_type:'lookup',answer_value:''});
+ const before=structuredClone(neighbor);
+ assert.equal((await f.workflow().correctEntry(f.correction)).outcome,'verified');
+ assert.equal((await f.workflow().correctEntry(f.correction)).outcome,'already-present');
+ assert.deepEqual(neighbor,before);
+ assert.deepEqual(f.deactivations,[created.recordsetIds.a]);
 });
 
 test('entry correction preflights unsupported row types and unknown row keys before scalar writes',async()=>{

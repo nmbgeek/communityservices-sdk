@@ -3,7 +3,7 @@ import {questionStructure} from './enrollment-catalog.mjs';
 import {raceCategoryText,readRaceAnswer} from './race-ethnicity.mjs';
 import {applyEntryRowReplacements,readReplacementViews} from './entry-row-replacement.mjs';
 import {completeQuestions} from './enrollment-workflow-recovery.mjs';
-import {createCatalogWriteLabelResolver,encodeAnswers,encodeNewSubassessmentRow,parseRestInstant,toItems} from '../dist/esm/index.js';
+import {createCatalogWriteLabelResolver,encodeAnswers,encodeNewSubassessmentRow,flattenQuestions,parseRestInstant,toItems} from '../dist/esm/index.js';
 
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const canonical=v=>JSON.stringify(v,(_,x)=>object(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
@@ -18,7 +18,7 @@ export function correctionFailureDetails(error){
 }
 
 /** Internal correction writer. The workflow supplies its existing client locks and journal scopes. */
-export function createEntryCorrector({api,store,enrollmentSession,writeLabel,verifyReplacementVisibility,listEnrollments,discover,refreshAfter,changed,scope,reservationScope,makeError}){
+export function createEntryCorrector({api,store,journalSchema,enrollmentSession,writeLabel,verifyReplacementVisibility,listEnrollments,discover,refreshAfter,changed,scope,reservationScope,makeError}){
  const fail=(reason,options)=>{throw makeError(reason,options);};
  const fields=(v,allowed)=>{if(!object(v)||Object.keys(v).some(k=>!allowed.includes(k)))fail('unknown or invalid correction fields');};
  const key=v=>{if(typeof v!=='string'||!v.trim()||v.length>200)fail('stable correction key required');};
@@ -115,20 +115,26 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,ver
    // A provider catalog on an unrelated subassessment can change between Entry
    // and correction. Pin all scalar choices and every edited parent in full,
    // including choices carried into a replacement row.
-   const schema=(forms,layoutOnly=false)=>{
-    const phase=({assessment,definition})=>({assessment,questions:definition.questions.map(q=>
-     layoutOnly&&q.questionType==='sub_assessment'&&!input.subassessments?.some(p=>p.parentField===q.fieldName)
-      ? {...q,children:questionStructure(q.children)} : q)});
-    return hash({providerId:forms.provider.providerId,entry:phase(forms.entry),interim:phase(forms.interim)});
-   };
-   const schemaHash=schema(discovered);
+   const patches=record?.rowPlans??input.subassessments??[];
+   const editedParents=new Set(patches.map(p=>p.parentField));
+   const relevantQuestions=questions=>questions.map(q=>
+    q.questionType==='sub_assessment'&&!editedParents.has(q.fieldName)
+     ? {...q,children:questionStructure(q.children)} : q);
+   const schemaHash=journalSchema(discovered);
    const compatible=source=>{
-    if(source.schemaHash===schemaHash)return true;
     const saved=source.formSnapshot??source.catalogSnapshot;
-    return saved&&saved.formRevision===discovered.formRevision&&schema(saved)===source.schemaHash&&
-     ['entry','interim'].every(phase=>saved[phase].definition.tenant===api.tenant&&
-      saved[phase].definition.assessmentCode===discovered[phase].definition.assessmentCode)&&
-     schema(saved,true)===schema(discovered,true);
+    if(!saved)return source.schemaHash===schemaHash;
+    if(saved.formRevision!==discovered.formRevision||source.formSnapshot&&!saved.formRevision||
+       !['entry','interim'].every(phase=>{
+        const prior=saved[phase]?.definition,live=discovered[phase].definition;
+        return prior?.tenant===api.tenant&&prior.assessmentCode===live.assessmentCode&&
+         Array.isArray(prior.questions)&&saved[phase].assessment?.code===prior.assessmentCode;
+       })||saved.provider?.providerId!==providerId||journalSchema(saved)!==source.schemaHash)return false;
+    if(source.schemaHash===schemaHash)return true;
+    // Uncached discovery binds both definitions to the original effective instant.
+    const sameRevision=saved.formRevision||['entry','interim'].every(phase=>
+     [saved,discovered].every(forms=>parseRestInstant(forms[phase].definition.effectiveDate)===parseRestInstant(at)));
+    return sameRevision&&journalSchema(saved,relevantQuestions)===journalSchema(discovered,relevantQuestions);
    };
    if(!compatible(entry)||record&&!compatible(record))fail('program assessment configuration changed');
    const definition=discovered.entry.definition,operationWriteLabel=writeLabel??(discovered.writeLabels||discovered.picklistOptions?createCatalogWriteLabelResolver(discovered.entry.definition,discovered.writeLabels??discovered.picklistOptions):undefined),code=definition.assessmentCode;
@@ -143,31 +149,51 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,ver
    if(checksRace&&record&&record.before.scalars.HUD_RACEETHNICITY?.categoryText===undefined)fail('legacy race correction requires explicit repair and reconciliation');
    if(checksRace&&parseRestInstant(at)>Date.now())fail('future Race and Ethnicity cannot be verified in Summary');
    const path={clientId:input.clientId,assessmentCode:code};
-   const normalizeRows=questions=>{
+   const declared=flattenQuestions(definition.questions).map(({question})=>question);
+   const declaredIds=new Set(declared.map(q=>q.questionId));
+   const declaredNames=new Set(declared.map(q=>q.fieldName));
+   const normalizeRows=(questions,view='current')=>{
     if(questions.some(q=>!object(q)||q.client_id!=null&&q.client_id!==target.clientId))fail('row correction read returned another client',{code:'ENTRY_REPLACEMENT_CONFLICT'});
     const rows={};
     for(const q of definition.questions.filter(q=>q.questionType==='sub_assessment')){
      const parents=questions.filter(r=>r?.virt_field_name===q.fieldName),parent=parents[0];if(parents.length!==1||parent.question_type!=='sub_assessment'||parent.question_id!=null&&parent.question_id!==q.questionId||!Array.isArray(parent.sub_assessment_answer_list??[]))fail('correction subassessment read missing');
      rows[q.fieldName]={};
+     const children=new Map(q.children.map(child=>[child.fieldName,child]));
      for(const row of parent.sub_assessment_answer_list??[]){
       if(!positive(row.recordset_id)||Object.hasOwn(rows[q.fieldName],row.recordset_id)||!Array.isArray(row.sub_assessment_list))fail('ambiguous correction row');
+      const id=row.recordset_id;
+      const edited=patches.some(p=>p.parentField===q.fieldName&&
+       (id===entry.rows[p.key]||id===p.id||id===p.replacementId));
+      // A just-appended row has no journaled ID yet. Only pre-existing neighbors
+      // in this particular view qualify for the historical lookup exception.
+      const baseline=view==='current'?record?.before.rows:record?.rowBaselines?.[view];
+      const newRow=record?.stage==='pending'&&standardCorrection&&editedParents.has(q.fieldName)&&
+       baseline&&!Object.hasOwn(baseline[q.fieldName],id);
+      const byName=new Map(),seenIds=new Set();
+      for(const cell of row.sub_assessment_list){
+       if(!object(cell))fail('correction row metadata incomplete');
+       const {question_id,virt_field_name,answer_value}=cell;
+       if(typeof virt_field_name!=='string'||!virt_field_name||virt_field_name.trim()!==virt_field_name||
+          byName.has(virt_field_name)||question_id!=null&&seenIds.has(question_id))fail('correction row metadata incomplete');
+       byName.set(virt_field_name,cell);
+       seenIds.add(question_id);
+       const child=children.get(virt_field_name);
+       if(child){
+        if(cell.question_type!==child.questionType||question_id!=null&&question_id!==child.questionId)
+         fail('ambiguous correction row cell');
+        if((edited||newRow)&&!['label','blank'].includes(child.questionType)&&
+           (question_id!==child.questionId||answer_value===undefined))fail('correction row metadata incomplete');
+       }else if(edited||newRow||cell.question_type!=='lookup'||!positive(question_id)||
+                declaredIds.has(question_id)||declaredNames.has(virt_field_name)||
+                (answer_value!==null&&answer_value!=='')||
+                [cell.answer_value_text,cell.answer_value_code].some(v=>v!=null&&v!=='')){
+        fail('correction row metadata incomplete');
+       }
+      }
       const cells={};
       for(const child of q.children){
        if(['label','blank'].includes(child.questionType))continue;
-       const found=row.sub_assessment_list.filter(c=>c.virt_field_name===child.fieldName);if(found.length>1||found[0]&&found[0].question_type!==child.questionType)fail('ambiguous correction row cell');
-       cells[child.fieldName]={type:child.questionType,value:value(child.questionType,found[0]?.answer_value)};
-      }
-      // Retired lookups can survive as blank placeholders on historical rows.
-      // Never discard an answer, an ambiguous identifier or an unknown cell on a row being edited.
-      for(const cell of row.sub_assessment_list){
-       if(q.children.some(child=>child.fieldName===cell.virt_field_name))continue;
-       if(cell.question_type!=='lookup'||!positive(cell.question_id)||!cell.virt_field_name||
-          q.children.some(child=>child.questionId===cell.question_id)||
-          row.sub_assessment_list.some(other=>other!==cell&&(other.question_id===cell.question_id||other.virt_field_name===cell.virt_field_name))||
-          (cell.answer_value!==null&&cell.answer_value!=='')||
-          [cell.answer_value_text,cell.answer_value_code].some(v=>v!=null&&v!=='')||
-          input.subassessments?.some(p=>p.parentField===q.fieldName&&entry.rows[p.key]===row.recordset_id))
-        fail('correction row metadata incomplete');
+       cells[child.fieldName]={type:child.questionType,value:value(child.questionType,byName.get(child.fieldName)?.answer_value)};
       }
       rows[q.fieldName][row.recordset_id]=cells;
      }
@@ -291,7 +317,7 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,ver
      }
     }
     if(!scalarBody.length&&!rowPlans.length)fail('empty entry correction');
-    record={version:1,key:input.key,kind:'correction',enrollmentKey:input.enrollmentKey,intentHash,schemaHash,...(discovered.schemaRevision?{formSnapshot:discovered}:{}),context:structuredClone(entry.context),enrollmentId:entry.enrollmentId,assessmentCode:code,stage:'pending',steps:{},rows:structuredClone(entry.rows),before:{scalars:observed.scalars,rows:observed.rows},scalarBody,scalarExpected,rowPlans,...(standardCorrection?{rowWriteMode:'standard',rowBaselines,requiredRowBody}:{})};records.push(record);
+    record={version:1,key:input.key,kind:'correction',enrollmentKey:input.enrollmentKey,intentHash,schemaHash,...(discovered.schemaRevision?{formSnapshot:discovered}:{catalogSnapshot:discovered}),context:structuredClone(entry.context),enrollmentId:entry.enrollmentId,assessmentCode:code,stage:'pending',steps:{},rows:structuredClone(entry.rows),before:{scalars:observed.scalars,rows:observed.rows},scalarBody,scalarExpected,rowPlans,...(standardCorrection?{rowWriteMode:'standard',rowBaselines,requiredRowBody}:{})};records.push(record);
    }
    const persist=()=>store.write(scope(input.clientId),structuredClone(records));await persist();
    const scalarsMatch=(state,candidate,complete)=>{

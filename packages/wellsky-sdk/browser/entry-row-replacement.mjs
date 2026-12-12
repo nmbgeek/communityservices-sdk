@@ -9,7 +9,7 @@ export async function readReplacementViews({api, path, at, readAt, providerName,
     const scoped = await api.enrollments.getAssessment({path, query: {
         dataCollectionPoint: 'entry', providerName, enrollmentType: type, startDate: at,
     }});
-    return {dated: normalizeRows(completeQuestions(dated, true)), scoped: normalizeRows(completeQuestions(scoped, true))};
+    return {dated: normalizeRows(completeQuestions(dated, true), 'dated'), scoped: normalizeRows(completeQuestions(scoped, true), 'scoped')};
 }
 
 /** Track both recordsets until a verified deactivation leaves only the replacement.

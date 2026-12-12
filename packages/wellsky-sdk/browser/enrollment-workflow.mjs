@@ -22,9 +22,9 @@ const positive=v=>Number.isSafeInteger(v)&&v>0;
 const validGroupId=v=>positive(v)||typeof v==='string'&&/^[a-zA-Z0-9_-]+$/.test(v);
 const canonical=v=>JSON.stringify(v,(_,x)=>object(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
 const hash=v=>createHash('sha256').update(canonical(v)).digest('hex');
-function journalSchema(discovered){
- const {provider,entry,interim}=discovered;
- return hash({providerId:provider.providerId,entry:{assessment:entry.assessment,questions:entry.definition.questions},interim:{assessment:interim.assessment,questions:interim.definition.questions}});
+function journalSchema({provider,entry,interim}, projectQuestions = questions => questions){
+ const phase=({assessment,definition})=>({assessment,questions:projectQuestions(definition.questions)});
+ return hash({providerId:provider.providerId,entry:phase(entry),interim:phase(interim)});
 }
 const staffReviewCodes=new Set(['DOB_HISTORY_CONFLICT','DOB_HISTORY_EVIDENCE_UNAVAILABLE','DOB_HISTORICAL_BACKFILL_UNSUPPORTED','HOUSEHOLD_MEMBERSHIP_AMBIGUOUS']);
 const fail=(message,options)=>{throw new EnrollmentWorkflowError(message,{committed:false,...options});};
@@ -234,7 +234,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
  };
  const scope=clientId=>JSON.stringify([tenantScope,'enrollment-workflow',clientId]);
  const reservationScope=clientId=>JSON.stringify([tenantScope,'household-workflow-reservation',clientId]);
- const {correctEntry,resolveEntryCorrection}=createEntryCorrector({api,store,enrollmentSession,writeLabel,verifyReplacementVisibility,listEnrollments:(clientId,writeAttempted)=>enrollments(api,clientId,{enrollmentSession,writeAttempted}),discover,refreshAfter,changed,scope,reservationScope,makeError:(reason,options)=>new EnrollmentWorkflowError(reason,options)});
+ const {correctEntry,resolveEntryCorrection}=createEntryCorrector({api,store,journalSchema,enrollmentSession,writeLabel,verifyReplacementVisibility,listEnrollments:(clientId,writeAttempted)=>enrollments(api,clientId,{enrollmentSession,writeAttempted}),discover,refreshAfter,changed,scope,reservationScope,makeError:(reason,options)=>new EnrollmentWorkflowError(reason,options)});
  const registerEntryRows=createEntryRowRegistrar({api,store,enrollmentSession,discover,scope,reservationScope,makeError:(reason,options)=>new EnrollmentWorkflowError(reason,options)});
  const discoverHouseholdEnrollment=createHouseholdEnrollmentDiscovery({api,enrollmentSession,makeError:(reason,options)=>new EnrollmentWorkflowError(reason,options)});
  const run=async(kind,raw,internal={})=>{

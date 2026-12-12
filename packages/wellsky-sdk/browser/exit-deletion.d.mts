@@ -43,7 +43,7 @@ export function createExitDeletionUi(options: {page: Page}): ExitDeletionUi;
 export function createExitDeletion(options: {
   ui: ExitDeletionUi;
   store: UiMutationStore;
-  /** For a dated, confirmed subgroup, allow one confirmation per linked member after exact intermediate verification. */
+  /** With both expectedExitDate and expectedEnrollmentIds, allow a confirmation for each member after verifying the preceding change. Defaults to false. */
   confirmLinkedMembers?: boolean;
 }): {
   previewExit(target: ExitDeletionTarget, options?: {calendarDate?: boolean}): Promise<ExitDeletionPreview>;

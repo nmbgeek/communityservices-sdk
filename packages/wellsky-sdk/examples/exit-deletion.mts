@@ -13,10 +13,13 @@ export function previewEnrollmentExit(
 
 /** Pass the preview that staff confirmed for this target. */
 export function reopenConfirmedExit(
-  page: Page, journalDirectory: string, target: ExitDeletionTarget & {key: string}, confirmed: ExitDeletionPreview,
+  page: Page, journalDirectory: string, target: ExitDeletionTarget & {key: string}, confirmed: ExitDeletionPreview, confirmLinkedMembers = false,
 ) {
   if (confirmed.exitDate === null) throw Error('The selected enrollment is already open');
-  return reopenEnrollment(page, journalDirectory, {
+  const deletion = createExitDeletion({
+    ui: createExitDeletionUi({page}), store: createFileGwtMutationStore(journalDirectory), confirmLinkedMembers,
+  });
+  return deletion.deleteExit({
     ...target, expectedExitDate: confirmed.exitDate, expectedEnrollmentIds: confirmed.linkedEnrollmentIds,
   });
 }

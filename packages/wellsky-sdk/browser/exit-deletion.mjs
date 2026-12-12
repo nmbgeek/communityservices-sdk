@@ -158,6 +158,8 @@ export function createExitDeletion({ui, store, confirmLinkedMembers = false}) {
     const intent = [input.clientId, input.enrollmentId, input.providerId];
     const legacyIntentHash = hash(intent);
     const dayOnly = input.expectedExitDate?.length === 10;
+    const followMembers = confirmLinkedMembers === true && input.expectedExitDate !== undefined &&
+      input.expectedEnrollmentIds?.length > 1;
     if (input.expectedExitDate !== undefined || input.expectedEnrollmentIds !== undefined) {
       intent.push(input.expectedExitDate, input.expectedEnrollmentIds);
     }
@@ -169,6 +171,7 @@ export function createExitDeletion({ui, store, confirmLinkedMembers = false}) {
       if (!Array.isArray(entries) || entries.some(entry => !entry || entry.version !== 1 ||
           !['attempted', 'verified'].includes(entry.stage) ||
           !['keyHash', 'intentHash', 'expected'].every(key => /^[a-f0-9]{64}$/.test(entry[key])) ||
+          (entry.nextState !== undefined && !/^[a-f0-9]{64}$/.test(entry.nextState)) ||
           (entry.confirmedDayHash !== undefined && !/^[a-f0-9]{64}$/.test(entry.confirmedDayHash)) ||
           !Array.isArray(entry.enrollmentIds) || !entry.enrollmentIds.length || entry.enrollmentIds.some(id => !positive(id))) ||
           new Set(entries.map(entry => entry.keyHash)).size !== entries.length) fail('invalid-journal');
@@ -197,7 +200,7 @@ export function createExitDeletion({ui, store, confirmLinkedMembers = false}) {
       // journaled, exact one-person transition. Never repeat a confirmation.
       const digest = current => hash([current.context, current.exits]);
       const continueGroup = async (current, outcome) => {
-        while (confirmLinkedMembers === true && entry.stage === 'attempted' && entry.nextState &&
+        while (followMembers && entry.stage === 'attempted' && entry.nextState &&
                digest(current) !== entry.expected && digest(current) === entry.nextState) {
           const remaining = current.exits.filter(e => entry.enrollmentIds.includes(e.enrollmentId) && e.projectExitDate !== null);
           if (!remaining.length || current.target.projectExitDate !== null) fail('unresolved-delete');
@@ -243,7 +246,7 @@ export function createExitDeletion({ui, store, confirmLinkedMembers = false}) {
         await ui.confirmDelete(input, async () => {
           if (attempted) fail('second-delete-attempt');
           entry = {version: 1, stage: 'attempted', keyHash, intentHash, expected, enrollmentIds};
-          if (confirmLinkedMembers === true && input.expectedExitDate && enrollmentIds.length > 1)
+          if (followMembers)
             entry.nextState = afterOne(state, state.target);
           entries.push(entry);
           await store.write(scope, entries);
@@ -297,10 +300,10 @@ export function createExitDeletionUi({page}) {
         await popup.waitFor();
         // The live dialog repeats its title in the caption and the form body.
         // Check every visible title before touching the single scoped trash control.
-        const titles = await popup.getByText(/^Edit Exit Data - /).filter({visible: true}).allInnerTexts();
-        const prefix = `Edit Exit Data - (${input.clientId})`;
-        if (await dialogs.count() !== 1 || !titles.length ||
-            titles.some(title => !title.trim().startsWith(prefix))) fail('exit-popup-mismatch');
+        const text = await popup.innerText();
+        const captions = Array.from(text.matchAll(/\bEdit\s+Exit\s+Data\b(?:\s*-\s*\((\d+)\))?/gi));
+        if (await dialogs.count() !== 1 || !captions.length ||
+            captions.some(match => match[1] !== String(input.clientId))) fail('exit-popup-mismatch');
         const trash = popup.locator(`img.gwt-Image[tabindex="0"][aria-hidden="false"][style*="${trashSprite}"]:visible`);
         if (await trash.count() !== 1) fail('delete-exit-control-unavailable');
         await trash.click();
