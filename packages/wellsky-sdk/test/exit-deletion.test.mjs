@@ -190,7 +190,8 @@ test('UI scopes the trash to Edit Exit and journals before clicking Yes', {skip:
   try {
     const sprite = 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAU0lEQVR42mNgGAWUAoeIBAXb4OT7tiHJ/1EwUAwkR5ahGIYRiQePBXQBNHf9qAWjFoxaMGoBcRY8JNoCYN1AhgUp/kDNN4iw4KJdcIrXaNVMNgAAYqyJxS7axF0AAAAASUVORK5CYII=';
     const trap = `<img aria-hidden="false" class="gwt-Image" tabindex="0" style="width:24px;height:24px;background:url(data:image/png;base64,${sprite})">`;
-    for (const wrongPrompt of [false, true]) {
+    for (const mode of ['single', 'duplicate', 'wrong-client', 'wrong-prompt']) {
+      const wrongPrompt = mode === 'wrong-prompt';
       const page = await browser.newPage();
       await page.route('**/*', route => route.fulfill({contentType: 'text/html', body: `
         <div>Client - (1)</div>
@@ -198,6 +199,7 @@ test('UI scopes the trash to Edit Exit and journals before clicking Yes', {skip:
         ${trap}
         <div id="exit" role="dialog" hidden>
           <h2>Edit Exit Data - (1)</h2>
+          ${mode === 'single' ? '' : `<div>Edit Exit Data - (${mode === 'wrong-client' ? 10 : 1}) Example</div>`}
           ${trap}
           <button id="ExitDataPopup.cancel-button">Cancel</button>
         </div>
@@ -218,10 +220,11 @@ test('UI scopes the trash to Edit Exit and journals before clicking Yes', {skip:
       await page.goto(connection.moduleBaseUrl + 'index.html');
       const ui = createExitDeletionUi({page});
       const run = () => ui.withLock(() => ui.confirmDelete(input, () => page.evaluate(() => events.push('journal'))));
-      if (wrongPrompt) await assert.rejects(run(), {reason: 'unsupported-confirmation'});
+      if (mode === 'wrong-client') await assert.rejects(run(), {reason: 'exit-popup-mismatch'});
+      else if (wrongPrompt) await assert.rejects(run(), {reason: 'unsupported-confirmation'});
       else await run();
       assert.deepEqual(await page.evaluate(() => events),
-        wrongPrompt ? ['edit', 'trash', 'no', 'cancel'] : ['edit', 'trash', 'journal', 'yes']);
+        mode === 'wrong-client' ? ['edit', 'cancel'] : wrongPrompt ? ['edit', 'trash', 'no', 'cancel'] : ['edit', 'trash', 'journal', 'yes']);
       await page.close();
     }
   } finally {

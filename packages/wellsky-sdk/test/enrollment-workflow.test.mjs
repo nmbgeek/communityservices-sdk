@@ -703,6 +703,25 @@ test('HTTP 200 with unchanged mobile Entry rows remains uncertain on replay with
  assert.deepEqual(f.appends,[]);
 });
 
+test('correction tolerates only empty retired lookups on untouched historical rows',async()=>{
+ const f=exitFixture();await f.workflow().createEnrollment(entryInput());
+ const cell={question_id:99,virt_field_name:'RETIRED',question_type:'lookup',answer_value:null};
+ f.rows[0].sub_assessment_list.push(cell);
+ const input={key:'correction',enrollmentKey:'entry-1',clientId:1,answers:{TOTAL:{value:12}}};
+ const before=structuredClone(f.counts);
+ for(const extra of [{answer_value:'1'},{answer_value_text:'old'},{answer_value_code:'old'},{question_id:4},{answer_value:undefined}]){
+  f.rows[0].sub_assessment_list.splice(-1,1,{...cell,...extra});
+  await assert.rejects(f.workflow().correctEntry(input),/correction row metadata incomplete/);
+ }
+ f.rows[0].sub_assessment_list.splice(-1,1,cell);
+ await assert.rejects(f.workflow().correctEntry({...input,subassessments:[{key:'a',parentField:'ROWS',answers:{AMOUNT:{value:2}}}]}),/correction row metadata incomplete/);
+ assert.deepEqual(f.counts,before);
+ assert.equal((await f.workflow().correctEntry(input)).outcome,'verified');
+ const after=structuredClone(f.counts);
+ assert.equal((await f.workflow().correctEntry(input)).outcome,'already-present');
+ assert.deepEqual(f.counts,after);
+});
+
 test('entry correction preflights unsupported row types and unknown row keys before scalar writes',async()=>{
  for(const patch of [{key:'missing',parentField:'ROWS',answers:{TYPE:{option:{code:'A'}}}},{key:'a',parentField:'wrong',answers:{TYPE:{option:{code:'A'}}}}]){
   const f=exitFixture();await f.workflow().createEnrollment(entryInput());const before=structuredClone(f.counts);

@@ -139,7 +139,18 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,ver
        const found=row.sub_assessment_list.filter(c=>c.virt_field_name===child.fieldName);if(found.length>1||found[0]&&found[0].question_type!==child.questionType)fail('ambiguous correction row cell');
        cells[child.fieldName]={type:child.questionType,value:value(child.questionType,found[0]?.answer_value)};
       }
-      if(row.sub_assessment_list.some(c=>!q.children.some(child=>child.fieldName===c.virt_field_name)))fail('correction row metadata incomplete');
+      // Retired lookups can survive as blank placeholders on historical rows.
+      // Never discard an answer, an ambiguous identifier or an unknown cell on a row being edited.
+      for(const cell of row.sub_assessment_list){
+       if(q.children.some(child=>child.fieldName===cell.virt_field_name))continue;
+       if(cell.question_type!=='lookup'||!positive(cell.question_id)||!cell.virt_field_name||
+          q.children.some(child=>child.questionId===cell.question_id)||
+          row.sub_assessment_list.some(other=>other!==cell&&(other.question_id===cell.question_id||other.virt_field_name===cell.virt_field_name))||
+          (cell.answer_value!==null&&cell.answer_value!=='')||
+          [cell.answer_value_text,cell.answer_value_code].some(v=>v!=null&&v!=='')||
+          input.subassessments?.some(p=>p.parentField===q.fieldName&&entry.rows[p.key]===row.recordset_id))
+        fail('correction row metadata incomplete');
+      }
       rows[q.fieldName][row.recordset_id]=cells;
      }
     }

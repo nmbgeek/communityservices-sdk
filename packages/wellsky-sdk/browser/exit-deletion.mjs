@@ -253,9 +253,12 @@ export function createExitDeletionUi({page}) {
       try {
         await edit.click();
         await popup.waitFor();
-        if (await dialogs.count() !== 1 ||
-            !await popup.getByText(`Edit Exit Data - (${input.clientId})`, {exact: false}).isVisible())
-          fail('exit-popup-mismatch');
+        // The live dialog repeats its title in the caption and the form body.
+        // Check every visible title before touching the single scoped trash control.
+        const titles = await popup.getByText(/^Edit Exit Data - /).filter({visible: true}).allInnerTexts();
+        const prefix = `Edit Exit Data - (${input.clientId})`;
+        if (await dialogs.count() !== 1 || !titles.length ||
+            titles.some(title => !title.trim().startsWith(prefix))) fail('exit-popup-mismatch');
         const trash = popup.locator(`img.gwt-Image[tabindex="0"][aria-hidden="false"][style*="${trashSprite}"]:visible`);
         if (await trash.count() !== 1) fail('delete-exit-control-unavailable');
         await trash.click();
