@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {questionStructure} from './enrollment-catalog.mjs';
 import {raceCategoryText,readRaceAnswer} from './race-ethnicity.mjs';
 import {applyEntryRowReplacements,readReplacementViews} from './entry-row-replacement.mjs';
 import {completeQuestions} from './enrollment-workflow-recovery.mjs';
@@ -111,8 +112,25 @@ export function createEntryCorrector({api,store,enrollmentSession,writeLabel,ver
    refreshOnDrift=cause=>refreshAfter(discoveryInput,'entry',currentForms,cause);
    const frozen=record?.formSnapshot && record.formSnapshot.schemaRevision!==currentForms.schemaRevision;
    const discovered=frozen?record.formSnapshot:currentForms;
-   const schemaHash=hash({providerId:discovered.provider.providerId,entry:{assessment:discovered.entry.assessment,questions:discovered.entry.definition.questions},interim:{assessment:discovered.interim.assessment,questions:discovered.interim.definition.questions}});
-   if(schemaHash!==entry.schemaHash||record&&schemaHash!==record.schemaHash)fail('program assessment configuration changed');
+   // A provider catalog on an unrelated subassessment can change between Entry
+   // and correction. Pin all scalar choices and every edited parent in full,
+   // including choices carried into a replacement row.
+   const schema=(forms,layoutOnly=false)=>{
+    const phase=({assessment,definition})=>({assessment,questions:definition.questions.map(q=>
+     layoutOnly&&q.questionType==='sub_assessment'&&!input.subassessments?.some(p=>p.parentField===q.fieldName)
+      ? {...q,children:questionStructure(q.children)} : q)});
+    return hash({providerId:forms.provider.providerId,entry:phase(forms.entry),interim:phase(forms.interim)});
+   };
+   const schemaHash=schema(discovered);
+   const compatible=source=>{
+    if(source.schemaHash===schemaHash)return true;
+    const saved=source.formSnapshot??source.catalogSnapshot;
+    return saved&&saved.formRevision===discovered.formRevision&&schema(saved)===source.schemaHash&&
+     ['entry','interim'].every(phase=>saved[phase].definition.tenant===api.tenant&&
+      saved[phase].definition.assessmentCode===discovered[phase].definition.assessmentCode)&&
+     schema(saved,true)===schema(discovered,true);
+   };
+   if(!compatible(entry)||record&&!compatible(record))fail('program assessment configuration changed');
    const definition=discovered.entry.definition,operationWriteLabel=writeLabel??(discovered.writeLabels||discovered.picklistOptions?createCatalogWriteLabelResolver(discovered.entry.definition,discovered.writeLabels??discovered.picklistOptions):undefined),code=definition.assessmentCode;
    if(record?.rowWriteMode==='standard'&&record.stage==='pending'&&
       (record.enrollmentKey!==entry.key||record.enrollmentId!==target.enrollmentId||record.assessmentCode!==code||canonical(record.context)!==canonical(entry.context)||

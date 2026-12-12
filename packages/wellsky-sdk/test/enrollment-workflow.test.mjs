@@ -703,6 +703,25 @@ test('HTTP 200 with unchanged mobile Entry rows remains uncertain on replay with
  assert.deepEqual(f.appends,[]);
 });
 
+test('a correction permits catalog drift only on untouched subassessments with verified original metadata',async()=>{
+ const f=exitFixture();
+ await f.workflow().createEnrollment(entryInput());
+ const input={key:'correction',enrollmentKey:'entry-1',clientId:1,answers:{TOTAL:{value:12}}};
+ const lookup=f.metadata.find(q=>q.fieldName==='ROWS').children[0];
+ lookup.options.push(option(99,'UNUSED'));
+ const before=structuredClone(f.counts);
+ await assert.rejects(f.workflow().correctEntry({...input,subassessments:[{key:'a',parentField:'ROWS',answers:{AMOUNT:{value:2}}}]}),{code:'PROGRAM_ASSESSMENT_CONFIGURATION_CHANGED'});
+ const old=lookup.picklistId;
+ lookup.picklistId=42;
+ await assert.rejects(f.workflow().correctEntry(input),{code:'PROGRAM_ASSESSMENT_CONFIGURATION_CHANGED'});
+ lookup.picklistId=old;
+ assert.deepEqual(f.counts,before);
+ assert.equal((await f.workflow().correctEntry(input)).outcome,'verified');
+ const after=structuredClone(f.counts);
+ assert.equal((await f.workflow().correctEntry(input)).outcome,'already-present');
+ assert.deepEqual(f.counts,after);
+});
+
 test('correction tolerates only empty retired lookups on untouched historical rows',async()=>{
  const f=exitFixture();await f.workflow().createEnrollment(entryInput());
  const cell={question_id:99,virt_field_name:'RETIRED',question_type:'lookup',answer_value:null};
