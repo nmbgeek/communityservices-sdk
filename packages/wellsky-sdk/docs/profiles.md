@@ -33,6 +33,8 @@ Use `profile.update(input, {normalizeAliasParentheses: true})` when the applicat
 
 To recover a failed name update containing curly apostrophes, pass the original key, client ID and effective instant with the straight-apostrophe spelling in `changes`. Set `correctNameApostrophes.originalChanges` in the second argument to the originally attempted name fields. Include the first HTTP status when available. If the corrected spelling is already present, the SDK verifies it read-only. A corrective PUT also requires `approvedBefore` with the staff-confirmed previous values of every changed name field. The SDK checks the original intent, protected fields and agreement across repeated REST and UI reads. It archives the earlier attempt under the same key. `validProfileNameCorrection(entry)` validates those correction links in a stored journal entry.
 
+For a dispatched, unconfirmed Sex-only save, `verifySexAfterApostropheRemoval: {reviewedFirstName}` allows readback after someone removed one curly apostrophe from First Name. Pass the reviewed spelling with a straight apostrophe on the original keyed update. Two matching REST and UI reads must confirm Sex, the original spelling by hash, and all other fields. The helper retains the original hashes and records the verification in the journal. Any subsequent name update needs its own authorization and key.
+
 ### Diagnose a stopped profile update
 
 Pass `onDiagnostic` to `createClientProfile` to receive structured verification events for `update`. Leave it unset to disable diagnostics. The callback runs after the journal lock is released. A thrown error or rejected listener promise leaves the update result and replay rules intact.

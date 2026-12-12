@@ -116,6 +116,40 @@ for(const committed of [false,true])test('UI timeout with later readback, commit
  assert.doesNotMatch(JSON.stringify(events),/Female|Male|private|999001234/);
 });
 
+test('read back an interrupted Sex save after removal of a curly apostrophe without replaying it',async()=>{
+ const request=input({sex:'Female'}),options={verifySexAfterApostropheRemoval:{reviewedFirstName:"Syn'thetic"}};
+ for(const scenario of ['verified','wrong-sex','another-name','protected','changed-again','wrong-position','no-attempt']){
+  const f=fixture(),helper=f.helper(()=>{});let saves=0;
+  f.setRest({firstName:'Syn’thetic'});
+  f.ui.updateSex=async({beforeSave,afterSaveClick})=>{
+   await beforeSave();saves++;afterSaveClick();throw Error('interrupted');
+  };
+  if(scenario==='no-attempt'){
+   await assert.rejects(helper.update(request,options));assert.equal(saves,0);assert.equal(f.entries.size,0);continue;
+  }
+  await assert.rejects(helper.update(request));
+  f.setRest({firstName:scenario==='another-name'?'Other':'Synthetic'});
+  if(scenario!=='wrong-sex')f.setSex('Female');
+  if(scenario==='protected')f.setRest({phone:'changed'});
+  if(scenario==='changed-again'){
+   const inspect=f.ui.inspect;let reads=0;
+   f.ui.inspect=async()=>{if(++reads===2)f.setRest({lastName:'Changed'});return inspect();};
+  }
+  const receipt=()=>[...f.entries.values()][0][0],original=receipt();
+  if(scenario==='verified'){
+   await assert.rejects(helper.update(request));
+   assert.equal((await helper.update(request,options)).outcome,'verified');
+   assert.equal((await helper.update(request,options)).outcome,'already-present');
+   assert.deepEqual(receipt(),{...original,stage:'verified',sexVerifiedAfterApostropheRemoval:true});
+   assert.doesNotMatch(JSON.stringify(receipt()),/Syn|999001234/);
+  }else{
+   await assert.rejects(helper.update(request,scenario==='wrong-position'?{verifySexAfterApostropheRemoval:{reviewedFirstName:"Synt'hetic"}}:options));
+   assert.deepEqual(receipt(),original);
+  }
+  assert.equal(saves,1);assert.equal(f.counts().restWrites,0);
+ }
+});
+
 test('protected discrepancies survive restarts and legacy whole-record journals retain the replay guard',async()=>{
  for(const legacy of [false,true]){
   const f=fixture(),events=[],put=f.api.clients.update;let puts=0;

@@ -150,7 +150,35 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
     await checkSources(core,'Client Record REST and UI disagree');
    };
    await checkSources(core,'Client Record REST and UI disagree');
-   const normalizeCarriedAlias=options?.normalizeAliasParentheses===true&&!Object.hasOwn(changes,'search_alias')&&
+   // An operator may have removed a rejected curly apostrophe before confirming Sex.
+   // Reconstruct only for comparison. Never send that spelling or relax any other field.
+   if(options?.verifySexAfterApostropheRemoval&&entry?.stage!=='ui-attempted'&&!wasVerified)
+    throw Error('No pending Sex save to verify');
+   const reviewed=options?.verifySexAfterApostropheRemoval?.reviewedFirstName;
+   if(typeof reviewed==='string'&&/^[^'‘’]+'[^'‘’]+$/.test(reviewed)&&
+      (entry?.stage==='ui-attempted'||wasVerified&&entry.sexVerifiedAfterApostropheRemoval===true)&&
+      !entry.aliasCorrection&&!entry.nameCorrection&&entry.firstFailure?.reason==='UI_SAVE_UNCONFIRMED'&&
+      entry.firstFailure.transport==='ui'&&entry.firstFailure.dispatch==='dispatched'&&
+      Object.keys(changes).length===1&&changes.sex&&core.firstName===reviewed.replace("'","")){
+    const matches=firstName=>rest.isActive===true&&snapshot.values.sex===changes.sex&&
+     core.firstName===reviewed.replace("'","")&&digest(pick(rest,protectedKeys))===entry.protectedHash&&
+     digest({...core,firstName})===entry.restExpectedHash&&digest({...snapshot.values,firstName})===entry.uiExpectedHash;
+    const original=['‘','’'].map(mark=>reviewed.replace("'",mark)).find(matches);
+    if(original){
+     await refreshSources();
+     if(!matches(original)){
+      await failure('ui','UI_TARGET_MISMATCH','staff-review');
+      throw Error('Profile verification mismatch; journal blocks replay');
+     }
+     if(!wasVerified){
+      entry={...entry,sexVerifiedAfterApostropheRemoval:true};
+      await persist('verified');
+     }
+     trace?.record(entry,'ui',phase,'PROFILE_VERIFIED','none');
+     return {clientId,key,outcome:wasVerified?'already-present':'verified',values:snapshot.values};
+    }
+   }
+   const normalizeCarriedAlias=!options?.verifySexAfterApostropheRemoval&&options?.normalizeAliasParentheses===true&&!Object.hasOwn(changes,'search_alias')&&
     typeof core.search_alias==='string'&&/[()]/.test(core.search_alias)&&!correctable&&!entry?.nameCorrection&&!entry?.aliasCorrection;
    const restNeeded=!same(core,restChanges);
    const sexNeeded=changes.sex!==undefined&&snapshot.values.sex!==changes.sex;
