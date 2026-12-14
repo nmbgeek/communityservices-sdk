@@ -15,7 +15,11 @@ const instant=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.
 const nameKeys=['firstName','middleName','lastName','suffix'];
 const hashShape=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 
-export const normalizeProfileAlias=alias=>alias.replace(/[()]/g,'');
+// Keep word boundaries. An alias with no supported characters may be cleared.
+export function normalizeProfileAlias(alias){
+ const text=alias.normalize('NFD').replace(/\p{M}+/gu,'').replace(/['‘’]/g,'');
+ return text.replace(/^[^A-Za-z0-9-]+|[^A-Za-z0-9-]+$/g,'').replace(/[^A-Za-z0-9-]+/g,'-');
+}
 
 function validAliasCorrection(entry){
  if(!Object.hasOwn(entry,'aliasCorrection'))return true;
@@ -151,7 +155,8 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
    };
    await checkSources(core,'Client Record REST and UI disagree');
    const normalizeCarriedAlias=options?.normalizeAliasParentheses===true&&!Object.hasOwn(changes,'search_alias')&&
-    typeof core.search_alias==='string'&&/[()]/.test(core.search_alias)&&!correctable&&!entry?.nameCorrection&&!entry?.aliasCorrection;
+    !correctable&&!entry?.nameCorrection&&!entry?.aliasCorrection&&typeof core.search_alias==='string'&&
+    normalizeProfileAlias(core.search_alias)!==core.search_alias;
    const restNeeded=!same(core,restChanges);
    const sexNeeded=changes.sex!==undefined&&snapshot.values.sex!==changes.sex;
    const guardedUi=normalizeCarriedAlias&&sexNeeded&&!restNeeded&&

@@ -17,7 +17,7 @@ export type ClientProfileChanges=Partial<Omit<ClientRecordValues,'sex'>>&{sex?:C
 export interface ClientProfileUpdate {clientId:number;key:string;changes:ClientProfileChanges;/** Required for REST changes; Sex uses current UI audit context. */dateEffective?:string;}
 type ProfileNameChanges = Partial<Pick<ClientRecordValues,'firstName'|'middleName'|'lastName'|'suffix'>>;
 export interface ClientProfileUpdateOptions {
- /** Allow a required save to remove parentheses from an inherited alias. */
+ /** Allow a required save to normalize an inherited alias to ASCII letters, digits and hyphens. */
  normalizeAliasParentheses?:boolean;
  /** Reconcile a previous same-key curly-apostrophe name update against its straight-apostrophe spelling. */
  correctNameApostrophes?:{

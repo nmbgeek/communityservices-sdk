@@ -199,8 +199,22 @@ test('a successful readback of a PUT with a lost response retains first failure 
 const aliasOptions={normalizeAliasParentheses:true};
 const journal=f=>[...f.entries.values()][0][0];
 
+test('alias cleanup also handles punctuation without parentheses and verifies a blank alias once',async()=>{
+ for(const [raw,expected] of [['José O’Neil / Jr. #2','Jose-ONeil-Jr-2'],['Anne-Marie42','Anne-Marie42'],['李',''],['***','']]){
+  const f=fixture(),request=input({middleName:'New'});
+  f.setRest({search_alias:raw});
+  assert.equal(normalizeProfileAlias(raw),expected);
+  assert.equal(normalizeProfileAlias(expected),expected);
+  await f.helper().update(request,aliasOptions);
+  assert.equal((await f.helper().update(request,aliasOptions)).outcome,'already-present');
+  assert.equal(f.getRest().search_alias,expected);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.getRest().lastName,'Client');
+ }
+});
+
 test('an inherited alias is cleaned only during a required save',async()=>{
- const f=fixture(),alias=' A(B) [C] ',cleaned=' AB [C] ';
+ const f=fixture(),alias=' A(B) [C] ',cleaned='A-B-C';
  assert.equal(normalizeProfileAlias(alias),cleaned);
  f.setRest({search_alias:alias});
  await f.helper().update(input({middleName:'Old'}),aliasOptions);
