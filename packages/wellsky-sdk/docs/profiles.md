@@ -6,6 +6,10 @@ These helpers require a REST client and dedicated authenticated page for the sam
 
 ## Client Record fields and Sex
 
+A Sex save can strip the five X placeholders from an existing last-four SSN. Pass the original nine-character value in `restorePartialSsnAfterSex` to allow a single repair. Both live views must show exactly the remaining four digits and the requested Sex. The original pattern must reproduce both journal hashes. The helper rechecks both views and protected fields before dispatch and verifies the result without repeating the Sex save.
+
+For an already failed save that stripped six trailing Xs from a three-digit prefix, an operator may explicitly approve clearing those digits. After checking the original receipt, pass the exact earlier pattern in `clearStrippedPartialAfterSex.approvedOriginal` on the same request. Never enable this as a default. The original hashes are retained, the quality label stays unchanged, and an uncertain write requires readback. Keep these options out of logs.
+
 The tenant-configured `createClientProfile` helper updates Client Profile > Client Record. REST saves names, suffix, alias, SSN, name/SSN data quality and veteran status. The separate Sex field is saved through a fresh Client Record UI form, using the application's current GWT serializer. REST legacy `svpprofgender` does not update this Sex field.
 
 ```ts

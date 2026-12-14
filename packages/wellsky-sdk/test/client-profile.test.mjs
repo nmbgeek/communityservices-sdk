@@ -349,3 +349,72 @@ test('Client Record DOM verifies an alias and Sex save and classifies validation
   }
  }finally{await browser.close();}
 });
+
+for(const retry of [false,true])test(`Sex save strips only partial SSN placeholders, retry=${retry}`,async()=>{
+ const f=fixture(),pattern='XXXXX9274',opts={restorePartialSsnAfterSex:pattern};
+ f.setRest({socSecNo:pattern,ssnDataQuality:'Partial'});
+ const save=f.ui.updateSex;
+ f.ui.updateSex=async args=>{await save(args);f.setRest({socSecNo:'9274'});return f.ui.inspect();};
+ const request=input({sex:'Female',veteranStatus:'Yes (HUD)'});
+ if(retry)await assert.rejects(f.helper().update(request),/mismatch/);
+ const put=f.api.clients.update;
+ f.api.clients.update=async args=>{await put(args);throw Error('lost response');};
+ assert.equal((await f.helper().update(request,opts)).outcome,'verified');
+ assert.equal((await f.helper().update(request,opts)).outcome,'already-present');
+ assert.equal(f.getRest().socSecNo,pattern);
+ assert.equal(f.getRest().ssnDataQuality,'Partial');
+ assert.deepEqual(f.counts(),{restWrites:2,uiWrites:1});
+ assert.ok(!JSON.stringify([...f.entries.values()]).includes(pattern));
+});
+for(const scenario of ['reordered','different','full','blank','wrong-pattern','protected','other-edit','sex','race','not-saved','prior-failure'])
+ test(`never guess, overwrite drift or replay a partial SSN repair: ${scenario}`,async()=>{
+ const f=fixture(),pattern='XXXXX9274',request=input({sex:'Female'});
+ f.setRest({socSecNo:pattern});
+ const save=f.ui.updateSex;
+ f.ui.updateSex=async args=>{await save(args);f.setRest({socSecNo:'9274'});return f.ui.inspect();};
+ await assert.rejects(f.helper().update(request));
+ const opts={restorePartialSsnAfterSex:scenario==='wrong-pattern'?'XXXXX9284':pattern};
+ if(scenario==='protected')f.setRest({phone:'changed'});
+ if(scenario==='other-edit')f.setRest({middleName:'Changed'});
+ if(scenario==='sex')f.setSex('Male');
+ for(const [key,socSecNo] of Object.entries({reordered:'9724',different:'9284',full:'927451234',blank:''}))
+  if(scenario===key)f.setRest({socSecNo});
+ if(scenario==='race'){
+  const read=f.ui.inspect;let reads=0;
+  f.ui.inspect=()=>{if(++reads===2)f.setRest({socSecNo:'9284'});return read();};
+ }
+ let attempts=0;
+ f.api.clients.update=async()=>{attempts++;throw Error('interrupted');};
+ if(scenario==='prior-failure')[...f.entries.values()][0][0].partialRestoreAttempted=true;
+ await assert.rejects(f.helper().update(request,opts));
+ await assert.rejects(f.helper().update(request,opts));
+ assert.equal(attempts,scenario==='not-saved'?1:0);
+ assert.equal(f.counts().uiWrites,1);
+});
+
+for(const mode of ['clear','wrong-prefix','no-approval','changed','unconfirmed'])test('operator correction of a stripped prefix: '+mode,async()=>{
+ const f=fixture(),pattern='927XXXXXX',request=input({sex:'Female'});
+ const helper=f.helper(()=>{});
+ const opts={clearStrippedPartialAfterSex:{approvedOriginal:mode==='wrong-prefix'?'928XXXXXX':pattern}};
+ await assert.rejects(helper.update(request,opts));
+ f.setRest({socSecNo:pattern,ssnDataQuality:'Partial'});
+ const save=f.ui.updateSex;
+ f.ui.updateSex=async args=>{await save(args);f.setRest({socSecNo:'927'});return f.ui.inspect();};
+ await assert.rejects(helper.update(request,{restorePartialSsnAfterSex:pattern}));
+ const old=[...f.entries.values()][0][0];
+ if(mode==='changed')f.setRest({socSecNo:'927001234'});
+ let attempts=0;
+ if(mode==='unconfirmed')f.api.clients.update=async()=>{attempts++;throw Error('timeout');};
+ if(mode==='clear'){
+  assert.equal((await helper.update(request,opts)).outcome,'verified');
+  assert.equal((await helper.update(request)).outcome,'already-present');
+  assert.equal(f.getRest().socSecNo,'');
+  assert.equal(f.getRest().ssnDataQuality,'Partial');
+  assert.equal([...f.entries.values()][0][0].partialClearedFrom.uiExpectedHash,old.uiExpectedHash);
+  assert.ok(!JSON.stringify([...f.entries.values()]).includes(pattern));
+ }else{
+  for(let i=0;i<2;i++)await assert.rejects(helper.update(request,mode==='no-approval'?{}:opts));
+ }
+ assert.equal(attempts,mode==='unconfirmed'?1:0);
+ assert.deepEqual(f.counts(),{restWrites:mode==='clear'?1:0,uiWrites:1});
+});

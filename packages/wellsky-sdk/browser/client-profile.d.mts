@@ -17,6 +17,12 @@ export type ClientProfileChanges=Partial<Omit<ClientRecordValues,'sex'>>&{sex?:C
 export interface ClientProfileUpdate {clientId:number;key:string;changes:ClientProfileChanges;/** Required for REST changes; Sex uses current UI audit context. */dateEffective?:string;}
 type ProfileNameChanges = Partial<Pick<ClientRecordValues,'firstName'|'middleName'|'lastName'|'suffix'>>;
 export interface ClientProfileUpdateOptions {
+ /** Opt in to restoring a pre-existing partial SSN if the Sex save removed only X placeholders.
+  * Supply the original nine positions. Both journal hashes and both live views must agree. */
+ restorePartialSsnAfterSex?:string;
+ /** Explicit operator approval only. Clear a stripped three-digit prefix after a journaled
+  * Sex save failed verification. Supply the previously recorded prefix followed by six Xs. */
+ clearStrippedPartialAfterSex?:{approvedOriginal:string};
  /** Allow a required save to remove parentheses from an inherited alias. */
  normalizeAliasParentheses?:boolean;
  /** Reconcile a previous same-key curly-apostrophe name update against its straight-apostrophe spelling. */
