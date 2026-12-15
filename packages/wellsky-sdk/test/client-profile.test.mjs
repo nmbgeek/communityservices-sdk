@@ -349,3 +349,45 @@ test('Client Record DOM verifies an alias and Sex save and classifies validation
   }
  }finally{await browser.close();}
 });
+
+async function rejectedAlias(){
+ const f=fixture();f.setSex('');
+ const update=f.ui.updateSex;
+ f.ui.updateSex=async({beforeSave,afterSaveClick})=>{
+  await beforeSave();afterSaveClick();throw Object.assign(Error('validation'),{code:'PROFILE_UI_NAME_ALIAS_CHARACTERS'});
+ };
+ const request=input({sex:'Female'}),helper=f.helper(()=>{});
+ await assert.rejects(helper.update(request),/validation/);
+ f.ui.updateSex=update;f.setRest({search_alias:'Later Alias'});
+ return {f,helper,request};
+}
+const keepAlias={preserveChangedAlias:true,aliasValidationRejected:true};
+test('only the alias changed: preserve it and reconcile without a PUT',async()=>{
+ for(const already of [true,false]){
+  const {f,helper,request}=await rejectedAlias();
+  if(already)f.setSex('Female');
+  assert.equal((await helper.update(request,keepAlias)).outcome,'verified');
+  assert.equal((await helper.update(request,keepAlias)).outcome,'already-present');
+  assert.equal(f.getRest().search_alias,'Later Alias');
+  assert.deepEqual(f.counts(),{restWrites:0,uiWrites:already?0:1});
+  assert.ok(!JSON.stringify([...f.entries.values()]).includes('Later Alias'));
+ }
+});
+test('alias drift cannot hide protected changes or authorize replay after an unknown response',async()=>{
+ for(const change of ['missing-proof','phone','name','sex','new-edit','lost']){
+  const {f,helper,request}=await rejectedAlias();
+  if(change==='phone')f.setRest({phone:'changed'});
+  if(change==='name')f.setRest({lastName:'Different'});
+  if(change==='sex')f.setSex('Male');
+  let attempts=0;
+  if(change==='new-edit'||change==='lost')f.ui.updateSex=async({beforeSave})=>{
+   if(change==='new-edit')f.setRest({search_alias:'Changed again'});
+   await beforeSave();attempts++;throw Error('lost');
+  };
+  const options=change==='missing-proof'?{preserveChangedAlias:true}:keepAlias;
+  await assert.rejects(helper.update(request,options));
+  if(change==='lost')await assert.rejects(helper.update(request,options));
+  assert.equal(attempts,change==='lost'?1:0);
+  assert.deepEqual(f.counts(),{restWrites:0,uiWrites:0});
+ }
+});
