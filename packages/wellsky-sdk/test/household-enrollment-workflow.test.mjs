@@ -920,3 +920,15 @@ test('a legacy household exit can prove its saved member exit hashes after the n
  assert.deepEqual(f.counts,after);
  assert.equal(f.exitCounts.save,1);
 });
+
+test('current and projected coverage share one head snapshot and a later attempt reads again',async()=>{
+ const f=fixture();await f.workflow().createHouseholdEnrollment(entryInput());
+ const read=f.enrollmentSession.readEnrollment;let heads=0;
+ f.enrollmentSession.readEnrollment=async target=>{if(target.clientId===1)heads++;return read(target);};
+ const before=mutationState(f);
+ for(let attempt=1;attempt<=2;attempt++){
+  await assert.rejects(f.workflow().exitHousehold(selectedExit([1],'head-exit',reviewDate)),/without an enrolled head/);
+  assert.equal(heads,2*attempt); // One native-link anchor and one coverage snapshot.
+  assert.deepEqual(mutationState(f),before);
+ }
+});

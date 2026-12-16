@@ -1976,3 +1976,25 @@ test('an enumerated provider field rejects a missing ID before the standard enro
  await assert.rejects(worker.createEnrollment(input),e=>e.code==='PICKLIST_CHOICE_REQUIRED'&&e.fields.includes('OPTIONAL'));
  assert.equal(f.counts.enrollment,0);
 });
+
+test('exact program lookup validates every result without listing programs',async()=>{
+ const f=fixture(),program=(await f.api.providers.list()).values[0];let calls=0;
+ f.api.providers.list=async()=>assert.fail('catalog scan');
+ f.api.providers.get=async({path})=>{assert.deepEqual(path,{providerId:2});calls++;return program;};
+ const wf=f.workflow();await wf.createEnrollment(entryInput());assert.ok(calls>0);
+ const before={...f.counts};
+ for(const invalid of [null,[],[program,program],{count:2,values:[program]},{...program,providerId:3},{...program,active:false},{...program,operational:false},{...program,hudCompliant:null}]){
+  f.api.providers.get=async()=>invalid;
+  await assert.rejects(wf.createEnrollment(entryInput()),/active operational program required|program catalog/);
+  assert.deepEqual(f.counts,before);
+ }
+});
+
+test('identical phase definitions are fetched once per discovery only',async()=>{
+ const f=fixture(),defaults=f.discovery.getProviderAssessments,definition=f.api.assessments.getDefinition;
+ let discoveries=0,reads=0;
+ f.discovery.getProviderAssessments=async input=>{discoveries++;const result=await defaults(input);result.defaults[1].assessment=result.defaults[0].assessment;return result;};
+ f.api.assessments.getDefinition=async input=>{reads++;return definition(input);};
+ const wf=f.workflow();await wf.createEnrollment(entryInput());await wf.createEnrollment(entryInput());
+ assert.ok(discoveries>=2);assert.equal(reads,discoveries);
+});

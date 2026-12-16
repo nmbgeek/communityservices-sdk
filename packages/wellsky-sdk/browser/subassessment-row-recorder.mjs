@@ -134,7 +134,7 @@ export function createRowRecorder({api, store, enrollmentSession, fail, kind, no
             const compiled = compile(definition, input, enrollment);
             const intentHash = await semanticHash({input, enrollment, ...compiled.intent});
             if (entry && entry.intentHash !== intentHash) fail('intent-or-schema-changed');
-            let rows = await readRows(input);
+            let rows = entry ? await readRows(input) : undefined;
             const result = (row, outcome) => ({key: input.key, clientId: input.clientId, enrollmentId: input.enrollmentId, recordsetId: row.id, startDate: enrollment.entryDate, endDate: null, [dateKey]: input[dateKey], outcome});
             if (entry?.stage === 'verified') {
                 const row = rows.find(row => row.id === entry.recordsetId);
@@ -157,7 +157,8 @@ export function createRowRecorder({api, store, enrollmentSession, fail, kind, no
                 return result(row, 'reconciled');
             }
             const body = prepare ? await prepare(input, compiled, definition) : compiled.body;
-            if (prepare) rows = await readRows(input);
+            // Capture the complete baseline immediately before journaling a new attempt.
+            rows = await readRows(input);
             entry = {version: 1, key: input.key, intentHash, stage: 'attempted', baseline: rows};
             entries.push(entry);
             await store.write(scope, structuredClone(entries));
