@@ -65,12 +65,21 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
   const rows=toItems(await api.clients.get({path:{clientId}}));
   if(rows.length!==1||rows[0].clientId!==clientId||rows[0].isActive===false)throw Error('Active client readback unavailable');return rows[0];
  };
- const read=async clientId=>{
-  id(clientId);const snapshot=await ui.inspect(clientId),rest=await readRest(clientId);
+ // An opaque token ties an immediate label update to this helper's own read.
+ // Store no profile values in the token, the journal or a process-wide cache.
+ let plans=new WeakMap();
+ const read=async(clientId,plan)=>{
+  const pending=plans=new WeakMap();
+  id(clientId);const snapshot=await ui.inspect(clientId),started=performance.now(),rest=await readRest(clientId);
   if(!same(snapshot.values,pick(rest,restKeys)))throw Error('Client Record REST and UI disagree');
+  if(plan?.scope&&typeof plan.scope==='object'&&rest.isActive===true&&typeof plan.key==='string'){
+   pending.set(plan.scope,{clientId,key:plan.key,snapshot:structuredClone(snapshot),protectedHash:digest(pick(rest,protectedKeys)),started});
+  }
   return {clientId,...snapshot};
  };
  const update=async(input,options)=>{
+  const planned=plans.get(options?.planningScope);
+  plans=new WeakMap();
   if(!input||Object.keys(input).some(k=>!['key','clientId','changes','dateEffective'].includes(k)))throw Error('Unknown profile update field');
   const {key,clientId,dateEffective}=input;id(clientId);
   if(typeof key!=='string'||!key.trim()||key.length>200)throw Error('Stable profile update key required');
@@ -129,7 +138,17 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
      throw error;
     }
    };
-   let snapshot=await observe('ui'),rest=await observe('rest');
+   // Do not reuse the planning form for reconciliation, names, SSNs or alias repairs.
+   const reuse=planned&&!entry&&planned.clientId===clientId&&planned.key===key&&
+    performance.now()-planned.started<5000&&entries.every(e=>e.stage==='verified')&&
+    Object.keys(changes).every(field=>['sex','nameDataQuality','ssnDataQuality','veteranStatus'].includes(field))&&
+    (!planned.snapshot.values.search_alias||normalizeProfileAlias(planned.snapshot.values.search_alias)===planned.snapshot.values.search_alias)&&
+    Object.entries(changes).some(([field,value])=>planned.snapshot.values[field]!==value);
+   let snapshot=reuse?planned.snapshot:await observe('ui'),rest=await observe('rest');
+   if(reuse&&(rest.isActive!==true||digest(pick(rest,protectedKeys))!==planned.protectedHash)){
+    await failure('rest','PROTECTED_FIELDS_CHANGED','staff-review');
+    throw Error('Client Record changed after profile planning');
+   }
    for(const [field,options] of Object.entries(snapshot.choices)){
     if(Object.hasOwn(changes,field)&&!options.includes(changes[field])){
      await failure('ui','CHOICE_UNAVAILABLE','staff-review');
@@ -306,7 +325,8 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
     }
     phase='write';
     try{
-     snapshot=await ui.updateSex({clientId,sex:changes.sex,expected:snapshot.values,beforeSave:async()=>{
+     if(reuse&&snapshot.values.sex!==planned.snapshot.values.sex)throw Error('Client Record changed before Sex save');
+     snapshot=await ui.updateSex({clientId,sex:changes.sex,expected:snapshot.values,...(reuse?{requireUnchangedSex:true}:{}),beforeSave:async()=>{
       await persist('ui-attempted');if(trace)trace.writes.ui='unknown';
      },...(trace?{afterSaveClick:()=>{trace.writes.ui='dispatched';}}:{})});
      if(trace&&trace.writes.ui==='unknown')trace.writes.ui='dispatched';

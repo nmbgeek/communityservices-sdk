@@ -19,10 +19,10 @@ const interimInput=()=>({key:'interim',enrollmentKey:'entry',headClientId:1,revi
 
 /** The external server and durable store are simulated; discovery, encoding, coverage,
  * journal state, reconciliation and locking all run through the real workflow. */
-function fixture(faults={}){
- const clients=new Map([1,2,3,4].map(id=>[id,{rows:[],history:[],reviews:[]}])) ,entries=[],exits=new Map(),exitDetails=new Map(),exitCounts={validate:0,save:0,end:0},journal=new Map(),locks=new Map(),held=new Set();
+function fixture(faults={},clientIds=[1,2,3,4]){
+ const clients=new Map(clientIds.map(id=>[id,{rows:[],history:[],reviews:[]}])) ,entries=[],exits=new Map(),exitDetails=new Map(),exitCounts={validate:0,save:0,end:0},journal=new Map(),locks=new Map(),held=new Set();
  const counts={entry:0,attach:0,review:0,scalar:0,rows:0};let nextRow=100,reviewAttempted=false;const attachmentAttempts=new Set(),additionCounts={date:0};
- const household={householdId:30,isActive:true,clients:[1,2,3,4].map(clientId=>({clientId,headofhouseholdStatus:clientId===1,isActive:true,dateJoined:entryDate,dateLeft:null}))};
+ const household={householdId:30,isActive:true,clients:clientIds.map(clientId=>({clientId,headofhouseholdStatus:clientId===1,isActive:true,dateJoined:entryDate,dateLeft:null}))};
  const store={async withLock(scope,work){const previous=locks.get(scope)??Promise.resolve();let release;const gate=new Promise(resolve=>{release=resolve;});locks.set(scope,gate);await previous;held.add(scope);try{return await work();}finally{held.delete(scope);release();}},async read(scope){assert.ok(held.has(scope),'read requires exact scope lock');return structuredClone(journal.get(scope)??[]);},async write(scope,data){assert.ok(held.has(scope),'write requires exact scope lock');journal.set(scope,structuredClone(data));}};
  const readAnswers=(clientId,at)=>metadata.map(q=>{if(q.questionType==='sub_assessment')return {virt_field_name:q.fieldName,question_type:q.questionType,sub_assessment_answer_list:structuredClone(clients.get(clientId).rows)};const found=clients.get(clientId).history.filter(h=>h.field===q.fieldName&&(!at||Date.parse(h.date)<=Date.parse(at))).at(-1);return {virt_field_name:q.fieldName,question_type:q.questionType,answer_value:found?.value??null,date_effective:found?.date??null};});
  const api={tenant:testTenant,clients:{get:async({path})=>({clientId:path.clientId,isActive:true})},households:{get:async()=>structuredClone(household)},providers:{list:async()=>({count:1,values:[{providerId:2,providerName:'Synthetic program',active:true,operational:true,hudCompliant:true,parentProviderID:null,providerGrantType:null,dateAdded:'2026-01-01',dateUpdated:'2026-01-01'}]})},
@@ -46,7 +46,7 @@ function fixture(faults={}){
   return saveAnswers({...request,body});
  };
  const discovery={getProviderAssessments:async({providerId})=>({providerId,defaults:['entry','interim','exit'].map((phase,i)=>({location:['showHudEntry','showHudInterim','showHudExit'][i],resolution:'resolved',assessment:{assessmentId:i+1,code:phase.toUpperCase(),name:phase,assignedToAssessmentTab:true}}))})};
- const enrollmentSession={async readEnrollment(target){const e=entries.find(e=>e.enrollmentId===target.enrollmentId&&e.clientId===target.clientId);assert.ok(e,'authoritative target exists');return {source:'gwt-rpc',tenant:api.tenant,sessionId:'session',revision:'fresh',...target,providerId:e.enrollmentProvider,enrollmentType:e.type,projectStartDate:e.projectStartDate,householdClientIds:[1,2,3,4],members:entries.filter(member=>e.grouped?member.grouped:member.enrollmentId===e.enrollmentId).map(e=>({clientId:e.clientId,enrollmentId:e.enrollmentId})),reviews:structuredClone(clients.get(target.clientId).reviews),exits:entries.filter(member=>e.grouped?member.grouped:member.enrollmentId===e.enrollmentId).map(m=>structuredClone(exits.get(m.clientId)??{clientId:m.clientId,enrollmentId:m.enrollmentId,projectExitDate:null,destination:null,destinationCode:null,reasonForLeaving:null,reasonForLeavingCode:null,exitSubgroupId:null,clientIds:[m.clientId],enrollmentIds:[m.enrollmentId]})),...(faults.snapshot??{})};}};
+ const enrollmentSession={async readEnrollment(target){const e=entries.find(e=>e.enrollmentId===target.enrollmentId&&e.clientId===target.clientId);assert.ok(e,'authoritative target exists');return {source:'gwt-rpc',tenant:api.tenant,sessionId:'session',revision:'fresh',...target,providerId:e.enrollmentProvider,enrollmentType:e.type,projectStartDate:e.projectStartDate,householdClientIds:clientIds,members:entries.filter(member=>e.grouped?member.grouped:member.enrollmentId===e.enrollmentId).map(e=>({clientId:e.clientId,enrollmentId:e.enrollmentId})),reviews:structuredClone(clients.get(target.clientId).reviews),exits:entries.filter(member=>e.grouped?member.grouped:member.enrollmentId===e.enrollmentId).map(m=>structuredClone(exits.get(m.clientId)??{clientId:m.clientId,enrollmentId:m.enrollmentId,projectExitDate:null,destination:null,destinationCode:null,reasonForLeaving:null,reasonForLeavingCode:null,exitSubgroupId:null,clientIds:[m.clientId],enrollmentIds:[m.enrollmentId]})),...(faults.snapshot??{})};}};
  const attachMember=clientId=>{if(!entries.some(e=>e.clientId===clientId)){entries.push({...entries[0],clientId,enrollmentId:50+clientId,grouped:true});}entries[0].grouped=true;};
  const helpers={
   async addHouseholdMembers(input){if(!input.memberClientIds.every(id=>entries.some(e=>e.clientId===id))){const attempt=JSON.stringify([input.clientId,input.enrollmentId,[...input.memberClientIds].sort((a,b)=>a-b)]);if(attachmentAttempts.has(attempt))throw Error('uncertain attachment');attachmentAttempts.add(attempt);counts.attach++;for(const id of input.memberClientIds){attachMember(id);if(faults.partialAttachment)throw Error('partial attachment');}if(faults.corruptAttachmentDate)entries[0].projectStartDate='2026-10-18T16:00:00Z';if(faults.lostAttachmentResponse)throw Error('attachment response lost');}return {outcome:'reconciled',snapshot:await enrollmentSession.readEnrollment(input)};},
@@ -918,5 +918,50 @@ test('a legacy household exit can prove its saved member exit hashes after the n
  const after=structuredClone(f.counts);
  assert.equal((await worker.exitHousehold(exitInput())).outcome,'already-present');
  assert.deepEqual(f.counts,after);
+ assert.equal(f.exitCounts.save,1);
+});
+
+for(const size of [4,6])test(size+' linked exits use three linear detail passes and a retry does not save again',async()=>{
+ const ids=Array.from({length:size},(_,i)=>i+1);
+ const f=fixture({},ids),wf=f.workflow(),read=f.exitUi.readExitDetails,seen=[];
+ f.exitUi.readExitDetails=async t=>{seen.push(t.clientId);return read(t);};
+ const start=entryInput(),end=exitInput();
+ for(const clientId of ids.slice(2)){
+  start.members.push({clientId,assessment:assessment(clientId)});
+  end.members.push({...structuredClone(end.members[1]),clientId});
+ }
+ await wf.createHouseholdEnrollment(start);
+ const result=await wf.exitHousehold(end);
+ assert.equal(result.members.length,size);assert.equal(seen.length,3*size);
+ for(const id of ids)assert.equal(seen.filter(v=>v===id).length,3);
+ assert.equal((await wf.exitHousehold(end)).outcome,'already-present');
+ assert.equal(f.exitCounts.save,1);
+});
+
+test('a linked exit changing during member processing prevents an assessment write',async()=>{
+ const f=fixture(),wf=f.workflow(),read=f.enrollmentSession.readEnrollment;
+ await wf.createHouseholdEnrollment(entryInput());
+ const count=f.counts.scalar;
+ let details=0;
+ const get=f.exitUi.readExitDetails;
+ f.exitUi.readExitDetails=async t=>{details++;return get(t);};
+ f.enrollmentSession.readEnrollment=async t=>{
+  const snapshot=await read(t);
+  if(details>=2&&t.clientId===1)snapshot.exits.find(e=>e.clientId===2).destination='Different';
+  return snapshot;
+ };
+ await assert.rejects(wf.exitHousehold(exitInput()),/existing exit conflicts/);
+ assert.equal(f.counts.scalar,count);assert.equal(f.exitCounts.save,1);
+});
+
+test('final verification catches late detail drift and never replays a committed exit',async()=>{
+ const f=fixture(),wf=f.workflow(),read=f.exitUi.readExitDetails;let n=0;
+ await wf.createHouseholdEnrollment(entryInput());
+ f.exitUi.readExitDetails=async t=>{
+  if(t.clientId===1&&++n>=3)return {destinationDetails:null,reasonForLeavingOther:'changed'};
+  return read(t);
+ };
+ await assert.rejects(wf.exitHousehold(exitInput()),/stored exit details conflict/);
+ await assert.rejects(wf.exitHousehold(exitInput()),/stored exit details conflict/);
  assert.equal(f.exitCounts.save,1);
 });

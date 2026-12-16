@@ -124,3 +124,9 @@ const dobQualityFields = {
 Use the declined code and matching explanation when that is the client's response. `notApplicable` is the workflow's explanation for skipping a field; it neither writes a date nor clears an existing one. Do not combine it with a DOB answer or DOB carry-forward. At interim or exit, carry forward an existing quality answer if appropriate, while continuing to explain the absent date. Other assessment fields still require their own explicit coverage and head-of-household guards still apply.
 
 The DOB reader returns `dateOfBirth: null` for a genuinely absent date. In sandbox, both quality-only choices let complete-enrollment reads succeed in V2 and V3 without a DOB. See the [controlled vendor report](vendor-issues/enrollment-complete-target-error.md). A failed complete read must never trigger a replacement enrollment or a fabricated date.
+
+## Planning an immediate label update
+
+Optionally pass `{key, scope}` to `profile.read(clientId, {key, scope})` and use the same helper, update key and opaque object as `planningScope` in the update options. The helper can reuse its own form inspection for a new label change within five seconds. Use a new object for each operation.
+
+A fresh REST read checks identity, protected fields and agreement with the form before writing. A Sex save must verify the original selection in the live editor. Custom UI implementations must honor `requireUnchangedSex` when opting into this workflow. Retries, changed targets, expired plans, alias repairs and other updates use the normal inspection. Post-write verification stays independent.

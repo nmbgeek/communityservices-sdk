@@ -332,6 +332,10 @@ test('Client Record DOM verifies an alias and Sex save and classifies validation
    await page.goto(base+'index.html');
    const ui=createClientProfileUi({page}),{values}=await ui.inspect(1);
    let reservations=0,clicks=0;
+   if(mode==='saved')await assert.rejects(ui.updateSex({
+    clientId:1,expected:{...values,sex:'Female'},sex:'Female',requireUnchangedSex:true,
+    beforeSave:async()=>{reservations++;},
+   }),/changed before Sex save/);
    const result=ui.updateSex({clientId:1,expected:values,sex:'Female',normalizeAliasParentheses:true,
     beforeSave:async()=>{reservations++;},afterSaveClick:()=>{clicks++;}});
    if(mode==='saved'){
@@ -348,4 +352,52 @@ test('Client Record DOM verifies an alias and Sex save and classifies validation
    await page.close();
   }
  }finally{await browser.close();}
+});
+
+test('label planning shares one verified form but keeps post-write inspection and retry reads',async()=>{
+ const f=fixture(),helper=f.helper(),request=input({veteranStatus:'Yes (HUD)'}),scope={};
+ let inspections=0;const read=f.ui.inspect;
+ f.ui.inspect=async id=>{inspections++;return read(id);};
+ const plan=await helper.read(1,{scope,key:request.key});
+ plan.values.lastName='Never use caller values';
+ await helper.update(request,{planningScope:scope});
+ assert.equal(inspections,2);assert.equal(f.calls[0].lastName,'Client');
+ await helper.read(1,{scope,key:request.key});
+ await helper.update(request,{planningScope:scope});
+ assert.equal(inspections,4);assert.equal(f.calls.length,1);
+});
+
+test('planning never overrides drift, protected changes or a missing live choice',async()=>{
+ for(const change of [{lastName:'Changed'},{phone:'Changed'},{isActive:false}]){
+  const f=fixture(),helper=f.helper(),scope={};
+  await helper.read(1,{scope,key:'stable'});f.setRest(change);
+  await assert.rejects(helper.update(input({veteranStatus:'Yes (HUD)'}),{planningScope:scope}));
+  assert.deepEqual(f.counts(),{restWrites:0,uiWrites:0});
+ }
+ const f=fixture(),helper=f.helper(),scope={};
+ await helper.read(1,{scope,key:'stable'});
+ await assert.rejects(helper.update(input({veteranStatus:'Unavailable'}),{planningScope:scope}),/Unavailable Client Record choice/);
+ assert.equal(f.calls.length,0);
+});
+
+test('an alias repair, different key, helper or token always inspects again',async()=>{
+ for(const kind of ['key','helper','scope','intervening read','alias']){
+  const f=fixture(),helper=f.helper(),scope={};
+  if(kind==='alias')f.setRest({search_alias:'A(B)'});
+  await helper.read(1,{scope,key:kind==='key'?'other':'stable'});
+  if(kind==='intervening read')await helper.read(1);
+  f.ui.inspect=async()=>{throw Error('fresh inspection');};
+  await assert.rejects((kind==='helper'?f.helper():helper).update(input({veteranStatus:'Yes (HUD)'}),{planningScope:kind==='scope'?{}:scope}),/fresh inspection/);
+  assert.equal(f.calls.length,0);
+ }
+});
+
+test('expired profile planning reads require a new inspection',async t=>{
+ const f=fixture(),helper=f.helper(),scope={};
+ await helper.read(1,{scope,key:'stable'});
+ const later=performance.now()+6000;
+ t.mock.method(performance,'now',()=>later);
+ f.ui.inspect=async()=>{throw Error('fresh inspection');};
+ await assert.rejects(helper.update(input({veteranStatus:'Yes (HUD)'}),{planningScope:scope}),/fresh inspection/);
+ assert.equal(f.calls.length,0);
 });

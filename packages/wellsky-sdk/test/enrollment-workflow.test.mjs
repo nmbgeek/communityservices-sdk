@@ -1976,3 +1976,25 @@ test('an enumerated provider field rejects a missing ID before the standard enro
  await assert.rejects(worker.createEnrollment(input),e=>e.code==='PICKLIST_CHOICE_REQUIRED'&&e.fields.includes('OPTIONAL'));
  assert.equal(f.counts.enrollment,0);
 });
+
+test('catalog-only refresh reads the active client and provider once per preflight',async()=>{
+ const f=cachedWorkflowFixture(),wf=f.worker(),request=f.input();
+ const original=await wf.discover(f.context),get=f.api.clients.get,list=f.api.providers.list;
+ let clients=0,providers=0;
+ f.api.clients.get=async args=>{clients++;return get(args);};
+ f.api.providers.list=async args=>{providers++;return list(args);};
+ request.assessment={schemaRevision:original.schemaRevision,answers:{CHOICE:{option:{code:'YES'}}},notApplicable:{ROWS:'Uncollected'}};
+ const read=f.api.assessments.get;
+ // The enrollment itself populated the lookup at exactly the requested instant.
+ f.api.assessments.get=async args=>{
+  const rows=await read(args);
+  if(f.entries.length)Object.assign(rows[0],{answer_value:'10',date_effective:entryDate});
+  return rows;
+ };
+ const before=f.calls.mobile;
+ await wf.createEnrollment(request);
+ assert.equal(clients,1);assert.equal(providers,1);assert.ok(f.calls.mobile>before);
+ f.api.clients.get=async()=>({clientId:1,isActive:false});
+ await assert.rejects(wf.createEnrollment(request),/active client required/);
+ assert.equal(f.counts.enrollment,1);
+});

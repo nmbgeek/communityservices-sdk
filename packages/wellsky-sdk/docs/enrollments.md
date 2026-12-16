@@ -558,3 +558,9 @@ See the [public-import example](../examples/enrollment-deletion.mts) and [declar
 A live sandbox check deleted one open, standalone Standard enrollment through the built-in UI port. The UI emitted exactly one `deleteEntryExit` request. Fresh counted GWT reads showed one fewer active enrollment, preserved the client's other enrollment, and the deleted record's trash icon was absent. Recreating the helper with the same journal and key returned `already-deleted` without another delete request. Preparation checks confirmed the actual popup uses `role="alertdialog"`, the title "Please Confirm", the numbered prompt, and Yes/No controls.
 
 This verifies the tested standalone Standard path. It does not establish live behavior for household-linked records, other Entry / Exit types, exited records, or shelter-linked deletion. Local regressions cover interrupted responses, failed reads, mismatched context, changed intent, persistent journals, and confirmation refusal.
+
+## Household exit verification and discovery
+
+A household exit verifies each selected member before and after the shared exit save. Before each member assessment the SDK checks the live linked exits, that member’s reviews and their individual exit details. A target-only reader falls back to checking the entire household. The SDK checks every selected member again before completing a multi-person exit. A changed exit or an uncertain save blocks replay.
+
+When discovery requires a live picklist refresh in the same validation phase, the SDK keeps the just-validated client and program and fetches the current catalog. Separate phases, drift recovery and retries run their own checks.

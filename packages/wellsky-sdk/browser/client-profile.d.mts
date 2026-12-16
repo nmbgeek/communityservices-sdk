@@ -11,12 +11,14 @@ export interface ClientProfileSnapshot {values:ClientRecordValues;choices:Record
 export interface ClientProfileUi {
  readonly connection?:import("./connection.mjs").UiConnection;
  inspect(clientId:number):Promise<ClientProfileSnapshot>;
- updateSex(input:{clientId:number;sex:ClientSex;expected:ClientRecordValues;normalizeAliasParentheses?:boolean;beforeSave:()=>Promise<void>;afterSaveClick?:()=>void}):Promise<ClientProfileSnapshot>;
+ updateSex(input:{clientId:number;sex:ClientSex;expected:ClientRecordValues;requireUnchangedSex?:boolean;normalizeAliasParentheses?:boolean;beforeSave:()=>Promise<void>;afterSaveClick?:()=>void}):Promise<ClientProfileSnapshot>;
 }
 export type ClientProfileChanges=Partial<Omit<ClientRecordValues,'sex'>>&{sex?:ClientSex};
 export interface ClientProfileUpdate {clientId:number;key:string;changes:ClientProfileChanges;/** Required for REST changes; Sex uses current UI audit context. */dateEffective?:string;}
 type ProfileNameChanges = Partial<Pick<ClientRecordValues,'firstName'|'middleName'|'lastName'|'suffix'>>;
 export interface ClientProfileUpdateOptions {
+ /** Single-use scope passed to read for this same label update. */
+ planningScope?:object;
  /** Allow a required save to remove parentheses from an inherited alias. */
  normalizeAliasParentheses?:boolean;
  /** Reconcile a previous same-key curly-apostrophe name update against its straight-apostrophe spelling. */
@@ -28,7 +30,8 @@ export interface ClientProfileUpdateOptions {
  };
 }
 export interface ClientProfile {
- read(clientId:number):Promise<ClientProfileSnapshot&{clientId:number}>;
+ /** Optionally plan an immediate label update with a fresh opaque scope and matching update key. */
+ read(clientId:number,plan?:{key:string;scope:object}):Promise<ClientProfileSnapshot&{clientId:number}>;
  /** Same key/input/journal reconciles uncertain writes. Never automatically replays an update. */
  update(input:ClientProfileUpdate,options?:ClientProfileUpdateOptions):Promise<{clientId:number;key:string;outcome:'verified'|'already-present';values:ClientRecordValues}>;
 }
