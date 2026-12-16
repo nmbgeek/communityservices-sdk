@@ -178,6 +178,12 @@ Older standalone journals sometimes retain only an attempted marker. When the ap
 
 An Entry journal using the legacy mobile `rows` stage can also retry once after its own recorded HTTP 401. Each target parent must have an empty row list in the generic assessment, the mobile projection and a final generic read. Evidence of a previously populated parent prevents resubmission. This path uses the endpoint recorded for that operation and can restrict row visibility to the writing provider. New workflows continue to record responses through standard assessments.
 
+### Amend a verified Interim Review
+
+Use a **new key** for each approved change. Keep the original enrollment key, review instant, selected clients and store. Pass `amendReview` to `createInterim` or on every selected member of `createHouseholdInterim`. Supply that person's verified `enrollmentId`, `reviewId` and `previousAnswers` for answers being replaced. The SDK checks the journal and the open enrollment through the enrollment reader. It skips review creation entirely. A differing scalar already at the review instant must match its supplied previous value. The standard assessment endpoint writes the change and the workflow checks the result. Protected fields retain their existing safeguards.
+
+Retry an interrupted amendment with the **same** amendment key and plan. A changed target or unexpected baseline requires review. The checks cannot prevent another writer from racing the save. See the [household example](../examples/household-enrollment-workflow.mts).
+
 ### Replan an unsubmitted standalone Interim Review
 
 Pass `{recoverUnsubmitted: true}` as the second argument to `createInterim` when updating the assessment plan for a pending standalone review without a pinned form snapshot. Keep its enrollment, review date, key and store. The SDK checks that the assessment and GWT journals contain no submission attempts and that the enrollment still has exactly one member and no reviews. New journals retain the enrollment key and review timestamp. A legacy journal can establish the same review day using the existing `<source>:enrollment` and `<source>:interim:YYYY-MM-DD` keys.

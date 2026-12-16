@@ -245,6 +245,7 @@ A preflight refusal after enrollment creation can identify `step: "scalars"` whi
 | `INDIVIDUAL_ENROLLMENT_CONTEXT_MISMATCH` | individual enrollment context mismatch |
 | `INDIVIDUAL_EXIT_MEMBERSHIP_MISMATCH` | individual exit membership mismatch |
 | `INTERIM_DID_NOT_VERIFY` | interim did not verify |
+| `INTERIM_TARGET_CHANGED` | amendment requires every selected review<br>existing household review changed<br>existing interim review changed<br>interim target changed<br>verified standard interim target required |
 | `INVALID_ASSESSMENT_PLAN` | invalid assessment plan |
 | `INVALID_CORRECTION_CLIENT_OR_ROWS` | invalid correction client or rows |
 | `INVALID_CORRECTION_DATE` | invalid correction date |

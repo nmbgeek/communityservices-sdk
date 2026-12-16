@@ -920,3 +920,21 @@ test('a legacy household exit can prove its saved member exit hashes after the n
  assert.deepEqual(f.counts,after);
  assert.equal(f.exitCounts.save,1);
 });
+
+test('amend a verified household review without creating another or accepting a partial selection',async()=>{
+ const f=fixture(),w=f.workflow();
+ await w.createHouseholdEnrollment(entryInput());
+ const first=await w.createHouseholdInterim(interimInput());
+ f.helpers.createInterimUpdate=async()=>assert.fail('must not create a review');
+ const change={...interimInput(),key:'amend',members:interimInput().members.map((m,i)=>({
+  clientId:m.clientId,amendReview:{enrollmentId:first.members[i].enrollmentId,reviewId:first.members[i].reviewId,previousAnswers:m.assessment.answers},
+  assessment:{...m.assessment,answers:{TOTAL:{value:900+i}}}
+ }))};
+ const before=structuredClone(f.counts);
+ await assert.rejects(w.createHouseholdInterim({...change,members:change.members.slice(0,1)}));
+ assert.deepEqual(f.counts,before);
+ const result=await w.createHouseholdInterim(change);
+ assert.deepEqual(result.members.map(m=>m.reviewId),first.members.map(m=>m.reviewId));
+ assert.equal(f.counts.review,1);
+ assert.equal(f.counts.scalar,before.scalar+2);
+});
