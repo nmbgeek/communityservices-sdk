@@ -26,7 +26,7 @@ export interface ClientProfileUpdateOptions {
  /** Read-only verification of a pending Sex save after a curly apostrophe was removed from First Name.
   * Supply the reviewed spelling with a straight apostrophe. This never applies the name change. */
  verifySexAfterApostropheRemoval?:{reviewedFirstName:string};
- /** Allow a required save to remove parentheses from an inherited alias. */
+ /** Allow a required save to normalize an inherited alias to ASCII letters, digits and hyphens. */
  normalizeAliasParentheses?:boolean;
  /** Reconcile a previous same-key curly-apostrophe name update against its straight-apostrophe spelling. */
  correctNameApostrophes?:{
