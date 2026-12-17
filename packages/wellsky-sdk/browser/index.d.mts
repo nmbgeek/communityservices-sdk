@@ -48,6 +48,8 @@ export interface EnrollmentReader {
   readonly connection?:UiConnection;
   /** Exact full names for explicit REST option IDs; does not read existing answers. */
   readPicklistOptions?(target:{clientId:number;optionIds:readonly number[]}):Promise<PicklistCatalogSnapshot>;
+  /** Fresh identity only after a full read of the same enrollment. Leaves the editor open. */
+  readEnrollmentIdentity?(target:{clientId:number;enrollmentId:number}):Promise<Pick<PlaywrightEnrollmentSnapshot,'tenant'|'clientId'|'enrollmentId'|'providerId'|'enrollmentType'>>;
   readEnrollment(target:{clientId:number;enrollmentId:number}):Promise<PlaywrightEnrollmentSnapshot>;
   /** Built-in sessions supply this complete, counted list, including exited entries.
    * Legacy custom readers without it retain REST list behavior. */

@@ -10,6 +10,7 @@ function wire(rows){
  tokens.push(0,0,5,rows.length);return '//OK'+JSON.stringify(tokens.reverse().concat([strings,0,7]));
 }
 function fixture({type='Standard',target=1,implicit=false,forceMethod,reviewPage,afterMemberCheck}={}){
+ let providerId=99;
  const enrollmentId=target===1?10:11,dialogs=new Set(),boxes=[1,2].map(clientId=>({clientId,checked:true})),date={},calls=[];let handler,aborts=0,networkWrites=0;
  const request=method=>({url:()=>base+'service/ClientService',postData:()=>`7|0|9|${base}|POLICY|GenericService|${method}|${enrollmentId}|`,allHeaders:async()=>({'content-type':'text/x-gwt-rpc','x-gwt-module-base':base,'x-gwt-permutation':'PERM'})});
  const boxLocator=selector=>({count:async()=>implicit?0:boxes.length,nth:i=>({isEnabled:async()=>true,isChecked:async()=>boxes[i].checked,setChecked:async value=>{boxes[i].checked=value;await afterMemberCheck?.();},evaluate:async fn=>fn({parentElement:{id:`HouseholdsCheckboxTree.householdCheckbox.client-${boxes[i].clientId}`}})}),evaluateAll:async fn=>fn(implicit?[]:boxes.filter(b=>!selector.includes(':checked')||b.checked).map(b=>({id:`HouseholdsCheckboxTree.householdCheckbox.client-${b.clientId}`,parentElement:{id:`HouseholdsCheckboxTree.householdCheckbox.client-${b.clientId}`}})))});
@@ -39,12 +40,12 @@ function fixture({type='Standard',target=1,implicit=false,forceMethod,reviewPage
  const page={setDefaultTimeout(){},url:()=>base+'index.html',locator,waitForFunction:async()=>{},getByText:q=>q instanceof RegExp?{isVisible:async()=>true}:{isVisible:async()=>false},getByRole:()=>({click:async()=>{}}),waitForResponse:async()=>({status:()=>200,text:async()=>'//OK[]',request:()=>request('getEntryExit')}),getByLabel:formControl,evaluate:async(fn,arg)=>{
   if(typeof arg==='string')return reviewPage?reviewPage.evaluate(fn,arg):fn(arg);
   const q=arg.body;let rows=[];
-  if(q.includes('e.typeEntryExit.name AS enrollmentType'))rows=[{clientId:target,enrollmentId,providerId:99,enrollmentType:type,projectStartDate:'2026-11-01T16:00:00Z',householdId:30,groupId:10}];
+  if(q.includes('e.typeEntryExit.name AS enrollmentType'))rows=[{clientId:target,enrollmentId,providerId,enrollmentType:type,projectStartDate:'2026-11-01T16:00:00Z',householdId:30,groupId:10}];
   else if(q.includes('e.exitDate AS projectExitDate'))rows=[1,2].map(clientId=>({clientId,enrollmentId:clientId===1?10:11,projectExitDate:implicit&&clientId!==target?'2026-11-09T16:00:00Z':null,destination:null,destinationCode:null,reasonForLeaving:null,reasonForLeavingCode:null,exitSubgroupId:null}));
   else if(q.includes('e.groupId ='))rows=[{clientId:1,enrollmentId:10},{clientId:2,enrollmentId:11}];
   return {status:200,body:wire(rows)};
  },route:async(_,fn)=>{handler=fn;},unroute:async(_,fn)=>{assert.equal(handler,fn);handler=undefined;}};
- return {reader:createPlaywrightGwtSession({page,tenant,moduleBaseUrl:base}),target:{clientId:target,enrollmentId},calls,get aborts(){return aborts;},get networkWrites(){return networkWrites;}};
+ return {dialogs,setProvider:value=>{providerId=value;},reader:createPlaywrightGwtSession({page,tenant,moduleBaseUrl:base}),target:{clientId:target,enrollmentId},calls,get aborts(){return aborts;},get networkWrites(){return networkWrites;}};
 }
 for(const type of entryExitTypes)for(const target of [1,2])test(`${type}: one selected ${target===1?'head':'member'} captures single-review RPC with zero network writes`,async()=>{
  const f=fixture({type,target}),snapshot=await f.reader.readEnrollment(f.target),intent={kind:'create-interim-update',...f.target,clientIds:[target],reviewDate:'2026-11-11T16:00:00Z'};
@@ -116,4 +117,23 @@ test('ambiguous numeric time options block review preparation',{skip:!process.en
  const f=fixture({implicit:true,reviewPage:page}),snapshot=await f.reader.readEnrollment(f.target);
  await assert.rejects(f.reader.prepare({kind:'create-interim-update',...f.target,clientIds:[1],reviewDate:'2027-03-10T02:07:05Z'},snapshot),/Review date option missing or ambiguous \(Hour\)/);
  assert.equal(f.calls.length,0);assert.equal(f.networkWrites,0);
+});
+
+test('fresh identity read leaves the Entry editor open and requires a matching full read',async()=>{
+ const f=fixture(),read=()=>f.reader.readEnrollmentIdentity(f.target);
+ await assert.rejects(read(),/full read/);
+ await f.reader.readEnrollment(f.target);
+ f.dialogs.add('EntryExitAssessment.btnExit-button');
+ await assert.rejects(f.reader.readEnrollmentIdentity({...f.target,clientId:2}),/full read/);
+ await assert.rejects(f.reader.readEnrollmentIdentity({...f.target,enrollmentId:11}),/full read/);
+ assert.deepEqual(await read(),{...f.target,tenant,providerId:99,enrollmentType:'Standard'});
+ f.setProvider(103);
+ assert.equal((await read()).providerId,103);
+ f.setProvider(0);
+ await assert.rejects(read(),/context incomplete/);
+ f.setProvider(99);
+ assert.ok(f.dialogs.has('EntryExitAssessment.btnExit-button'));
+ assert.equal(f.networkWrites,0);
+ await f.reader.readEnrollment(f.target);
+ assert.equal(f.dialogs.size,0);
 });
