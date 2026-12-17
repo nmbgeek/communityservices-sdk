@@ -98,6 +98,7 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
    if(entries.filter(e=>e.keyHash===keyHash).length>1||entry&&entry.intentHash!==intentHash&&!correctable)throw Error('Profile key conflicts with an earlier intent');
    if(entries.some(e=>e.keyHash!==keyHash&&e.stage!=='verified'))throw Error('Another profile update is unresolved');
    if(entry&&(!['planned','rest-attempted','rest-verified','ui-attempted','verified'].includes(entry.stage)||entry.version!==1))throw Error('Invalid profile journal stage');
+   if(options?.clearStrippedPartialAfterSex&&entry?.stage!=='ui-attempted')throw Error('Expected an unresolved Sex save');
    const wasVerified=entry?.stage==='verified';
    let phase=entry?'reconciliation':'preflight';
    const persist=async stage=>{
@@ -280,6 +281,52 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
     const values=pick(snapshot.values,[...restKeys,'sex']);
     return trace.targetComparison('ui-target',values,entry,digest({...values,...changes})===entry.uiExpectedHash);
    };
+   // Some Sex saves strip X placeholders. Reconstruct nothing from the remaining
+   // digits. The caller must supply the exact pattern already hashed in both targets.
+   const restorePartial=async()=>{
+    const clear=options?.clearStrippedPartialAfterSex;
+    const pattern=clear?.approvedOriginal??options?.restorePartialSsnAfterSex;
+    if(typeof pattern!=='string')return;
+    if(clear){
+     const failure=entry.firstFailure;
+     if(options.restorePartialSsnAfterSex!==undefined||!/^\d{3}X{6}$/.test(pattern)||
+        failure?.reason!=='PROTECTED_FIELDS_CHANGED'||failure.stage!=='ui-attempted'||
+        failure.phase!=='final'||failure.transport!=='ui'||failure.dispatch!=='dispatched')return;
+    }else if(!/^XXXXX(?!0000)\d{4}$/.test(pattern))return;
+    if(!instant(dateEffective)||!changes.sex||Object.hasOwn(changes,'socSecNo')||entry.stage!=='ui-attempted'||
+       entry.nameCorrection||entry.aliasCorrection||Object.hasOwn(entry,'partialRestoreAttempted'))return;
+    const digits=pattern.replaceAll('X','');
+    const proven=()=>rest.isActive===true&&rest.socSecNo===digits&&snapshot.values.socSecNo===digits&&
+     snapshot.values.sex===changes.sex&&protectedMatch()&&
+     digest({...pick(rest,restKeys),socSecNo:pattern})===entry.restExpectedHash&&
+     digest({...snapshot.values,socSecNo:pattern})===entry.uiExpectedHash;
+    if(!proven())return;
+    await refreshSources();
+    if(!proven())throw Error('Client Record changed before partial SSN restoration');
+    const target={...core,socSecNo:clear?'':pattern};
+    const body={...target,dateEffective};
+    if(clear){
+     // Retain both predecessor hashes. No number or approval input enters the journal.
+     const uiTarget={...snapshot.values,socSecNo:''};
+     entry={...entry,partialClearedFrom:{restExpectedHash:entry.restExpectedHash,uiExpectedHash:entry.uiExpectedHash},
+      restExpectedHash:digest(target),uiExpectedHash:digest(uiTarget)};
+     delete entry.protectedFieldTags;
+     if(trace)entry.protectedFieldTags=trace.protectedTags({...uiTarget,...pick(rest,protectedKeys)});
+    }
+    entry={...entry,partialRestoreAttempted:true};
+    await persist('ui-attempted');
+    phase='write';
+    try{
+     await api.clients.update({path:{client_id:clientId},body});
+     if(trace)trace.writes.rest='dispatched';
+    }catch(error){
+     if(trace)trace.writes.rest=classifyProfilePut(error).dispatch;
+     // A lost response can only be resolved by re-reading the same targets.
+    }
+    phase='readback';
+    await refreshSources();
+   };
+   await restorePartial();
    if(!protectedMatch()){
     await failure('rest','PROTECTED_FIELDS_CHANGED','staff-review',restComparison());
     throw Error('Unrequested profile fields changed; reconcile before continuing');
@@ -346,6 +393,7 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
    }
    phase='final';
    rest=await observe('rest');
+   await restorePartial();
    const uiMatches=digest(snapshot.values)===entry.uiExpectedHash;
    if(!uiMatches||digest(pick(rest,restKeys))!==entry.restExpectedHash||!protectedMatch()){
     if(!protectedMatch())await failure('rest','PROTECTED_FIELDS_CHANGED','staff-review',restComparison());
