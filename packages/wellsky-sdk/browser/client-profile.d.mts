@@ -11,12 +11,16 @@ export interface ClientProfileSnapshot {values:ClientRecordValues;choices:Record
 export interface ClientProfileUi {
  readonly connection?:import("./connection.mjs").UiConnection;
  inspect(clientId:number):Promise<ClientProfileSnapshot>;
- updateSex(input:{clientId:number;sex:ClientSex;expected:ClientRecordValues;normalizeAliasParentheses?:boolean;beforeSave:()=>Promise<void>;afterSaveClick?:()=>void}):Promise<ClientProfileSnapshot>;
+ updateSex(input:{clientId:number;sex:ClientSex;expected:ClientRecordValues;requireUnchangedSex?:boolean;normalizeAliasParentheses?:boolean;beforeSave:()=>Promise<void>;afterSaveClick?:()=>void}):Promise<ClientProfileSnapshot>;
 }
 export type ClientProfileChanges=Partial<Omit<ClientRecordValues,'sex'>>&{sex?:ClientSex};
 export interface ClientProfileUpdate {clientId:number;key:string;changes:ClientProfileChanges;/** Required for REST changes; Sex uses current UI audit context. */dateEffective?:string;}
 type ProfileNameChanges = Partial<Pick<ClientRecordValues,'firstName'|'middleName'|'lastName'|'suffix'>>;
 export interface ClientProfileUpdateOptions {
+ /** Keep a changed inherited alias when independently verifying every other field of a pending Sex save. */
+ preserveChangedAlias?:boolean;
+ /** Only with a confirmed name/alias validation rejection on this same operation. Allows one blank Sex save. */
+ aliasValidationRejected?:boolean;
  /** Opt in to restoring a pre-existing partial SSN if the Sex save removed only X placeholders.
   * Supply the original nine positions. Both journal hashes and both live views must agree. */
  restorePartialSsnAfterSex?:string;

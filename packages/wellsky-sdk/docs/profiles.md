@@ -130,3 +130,7 @@ const dobQualityFields = {
 Use the declined code and matching explanation when that is the client's response. `notApplicable` is the workflow's explanation for skipping a field; it neither writes a date nor clears an existing one. Do not combine it with a DOB answer or DOB carry-forward. At interim or exit, carry forward an existing quality answer if appropriate, while continuing to explain the absent date. Other assessment fields still require their own explicit coverage and head-of-household guards still apply.
 
 The DOB reader returns `dateOfBirth: null` for a genuinely absent date. In sandbox, both quality-only choices let complete-enrollment reads succeed in V2 and V3 without a DOB. See the [controlled vendor report](vendor-issues/enrollment-complete-target-error.md). A failed complete read must never trigger a replacement enrollment or a fabricated date.
+
+### Preserve an intervening alias edit
+
+For a pending Sex save, pass `preserveChangedAlias: true` to verify the original request when only the inherited alias changed. Both live views must agree twice and the journal must have comparison tags for every other protected field. A matching Sex is verified without a write. Set `aliasValidationRejected: true` only with a recorded name or alias validation rejection for this exact request. That permits one UI save for a still-blank Sex. This recovery never edits the alias or sends a REST update. A timeout alone cannot authorize another save.

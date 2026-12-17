@@ -91,7 +91,7 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
   if(dateEffective!==undefined&&!instant(dateEffective))throw Error('Invalid dateEffective');
   const keyHash=digest(key),intentHash=digest({clientId,changes,dateEffective});
   const scope=JSON.stringify([tenantScope,'client-profile',clientId]);
-  const trace=createProfileDiagnostics(onDiagnostic,key,scope,changes);
+  const trace=createProfileDiagnostics(onDiagnostic??(options?.preserveChangedAlias===true?()=>{}:undefined),key,scope,changes);
   try{return await store.withLock(scope,async()=>{
    const entries=await store.read(scope);
    if(!Array.isArray(entries))throw Error('Invalid profile journal');
@@ -183,7 +183,60 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
      return {clientId,key,outcome:wasVerified?'already-present':'verified',values:snapshot.values};
     }
    }
-   const normalizeCarriedAlias=!options?.verifySexAfterApostropheRemoval&&options?.normalizeAliasParentheses===true&&!Object.hasOwn(changes,'search_alias')&&
+   // During a Sex save the alias is inherited, never part of the requested change.
+   // Compare all other fields against the original per-field journal tags. Never
+   // reconstruct, normalize or PUT the previous alias during this reconciliation.
+   if(options?.preserveChangedAlias===true&&(entry?.stage==='ui-attempted'||wasVerified)&&changes.sex&&
+      !entry.nameCorrection&&!correctable&&Object.keys(changes).every(k=>['sex','ssnDataQuality','nameDataQuality'].includes(k))&&
+      entry.protectedFieldTags&&trace){
+    const tags=values=>trace.protectedTags({...pick(values,restKeys),...pick(values,protectedKeys)});
+    const original=entry.protectedFieldTags;
+    const unchanged=row=>{
+     const current=tags(row);
+     return row.clientId===clientId&&row.isActive===true&&same(pick(row,restKeys),restChanges)&&
+      digest(pick(row,protectedKeys))===entry.protectedHash&&
+      Object.keys(current).every(k=>k==='search_alias'||current[k]===original[k]);
+    };
+    if(hashShape(original.search_alias)&&tags(rest).search_alias!==original.search_alias){
+     const before=digest(core),initialSex=snapshot.values.sex;
+     const stable=()=>unchanged(rest)&&digest(core)===before&&snapshot.values.sex===initialSex;
+     const hold=async()=>{
+      await failure('ui','UI_TARGET_MISMATCH','staff-review');
+      throw Error('Client Record UI save unresolved or changed; refusing another save');
+     };
+     if(!stable())return hold();
+     await refreshSources();
+     if(!stable())return hold();
+     if(initialSex!==changes.sex){
+      // A lost acknowledgement alone never authorizes another click. Require the
+      // caller's original rejection receipt and a still-blank field. Pin one attempt.
+      const failed=entry.firstFailure;
+      if(wasVerified||initialSex!==''||options.aliasValidationRejected!==true||entry.aliasDriftSaveAttempted||
+         failed?.stage!=='ui-attempted'||failed.transport!=='ui'||failed.dispatch!=='dispatched'||
+         failed.reason!=='UI_SAVE_UNCONFIRMED'||(core.socSecNo&&!/^\d{9}$/.test(core.socSecNo)))return hold();
+      phase='write';
+      try{
+       await ui.updateSex({clientId,sex:changes.sex,expected:snapshot.values,requireUnchangedSex:true,
+        beforeSave:async()=>{
+         const latest=await readRest(clientId);
+         if(!unchanged(latest)||digest(pick(latest,restKeys))!==before)throw Error('Client Record changed before Sex save');
+         entry={...entry,aliasDriftSaveAttempted:true};
+         await persist('ui-attempted');trace.writes.ui='unknown';
+        },afterSaveClick:()=>{trace.writes.ui='dispatched';}});
+      }catch(error){
+       await failure('ui','UI_SAVE_UNCONFIRMED','staff-review',undefined,error);
+       throw error;
+      }
+      phase='final';
+      await refreshSources();
+      if(!unchanged(rest)||digest(core)!==before||snapshot.values.sex!==changes.sex)return hold();
+     }
+     if(!wasVerified){entry={...entry,verifiedWithCurrentAlias:true};await persist('verified');}
+     trace.record(entry,'ui',phase,'PROFILE_VERIFIED','none');
+     return {clientId,key,outcome:wasVerified?'already-present':'verified',values:snapshot.values};
+    }
+   }
+   const normalizeCarriedAlias=!entry?.aliasDriftSaveAttempted&&!options?.verifySexAfterApostropheRemoval&&options?.normalizeAliasParentheses===true&&!Object.hasOwn(changes,'search_alias')&&
     !correctable&&!entry?.nameCorrection&&!entry?.aliasCorrection&&typeof core.search_alias==='string'&&
     normalizeProfileAlias(core.search_alias)!==core.search_alias;
    const restNeeded=!same(core,restChanges);
