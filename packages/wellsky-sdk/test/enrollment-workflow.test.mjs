@@ -2066,3 +2066,30 @@ test('an enumerated provider field rejects a missing ID before the standard enro
  await assert.rejects(worker.createEnrollment(input),e=>e.code==='PICKLIST_CHOICE_REQUIRED'&&e.fields.includes('OPTIONAL'));
  assert.equal(f.counts.enrollment,0);
 });
+
+test('amend only the verified interim, reconcile a lost answer response and reject conflicting baselines',async()=>{
+ const faults={},f=exitFixture(faults);
+ await f.workflow().createEnrollment(entryInput());
+ const workflow=f.workflow({standardAssessmentWrites:true,writeLabel:(_q,o)=>o.name});
+ const first={key:'first',enrollmentKey:'entry-1',clientId:1,reviewDate,assessment:exitInput().assessment};
+ await workflow.createInterim(first);
+ f.helpers.createInterimUpdate=async()=>assert.fail('must not create a second review');
+ const amendment={...first,key:'second',amendReview:{enrollmentId:50,reviewId:60,previousAnswers:first.assessment.answers},
+  assessment:{...first.assessment,answers:{TOTAL:{value:600}}}};
+ const before=structuredClone(f.counts);
+ await assert.rejects(workflow.createInterim({...amendment,amendReview:{...amendment.amendReview,previousAnswers:{TOTAL:{value:501}}}}),{code:'STANDARD_ASSESSMENT_ANSWER_CONFLICT'});
+ const original=f.reviews.pop();
+ await assert.rejects(workflow.createInterim(amendment),{code:'INTERIM_TARGET_CHANGED'});
+ f.reviews.push(original,original);
+ await assert.rejects(workflow.createInterim(amendment),{code:'INTERIM_TARGET_CHANGED'});
+ f.reviews.pop();
+ assert.deepEqual(f.counts,before);
+ faults.lostStandardResponse=true;
+ assert.equal((await workflow.createInterim(amendment)).reviewId,60);
+ assert.equal(f.history.at(-1).value,'600');
+ const writes=f.history.length;
+ assert.equal((await workflow.createInterim(amendment)).reviewId,60);
+ assert.equal((await workflow.createInterim(amendment)).outcome,'already-present');
+ assert.equal(f.history.length,writes);
+ assert.equal(f.counts.review,1);
+});

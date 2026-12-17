@@ -240,7 +240,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
  const run=async(kind,raw,internal={})=>{
   const operation=internal.operation??{attempted:false};
   const standaloneExit=kind==='exit'&&internal.standaloneExit===true;
-  fields(raw,kind==='entry'?['key','clientId','providerId','type','entryDate','assessment']:['key','enrollmentKey','clientId',kind==='exit'?'exitDate':'reviewDate','assessment',...(standaloneExit?['destination','reasonForLeaving','destinationDetails','reasonForLeavingOther']:[])]);
+  fields(raw,kind==='entry'?['key','clientId','providerId','type','entryDate','assessment']:['key','enrollmentKey','clientId',kind==='exit'?'exitDate':'reviewDate','assessment',...(kind==='interim'?['amendReview']:[]),...(standaloneExit?['destination','reasonForLeaving','destinationDetails','reasonForLeavingOther']:[])]);
   const input=structuredClone(raw);key(input.key);if(!positive(input.clientId))fail('client ID required');
   if(kind==='entry'){if(!positive(input.providerId)||!entryExitTypes.includes(input.type))fail('program and supported Entry/Exit type required');input.entryDate=date(input.entryDate);}else{key(input.enrollmentKey);if(kind==='addition')input.entryDate=date(input.entryDate);else if(kind==='exit')input.exitDate=date(input.exitDate);else input.reviewDate=date(input.reviewDate);}
   if(!object(input.assessment))fail('assessment plan required');
@@ -524,13 +524,45 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    // that instant; one second later returns them. Scalar preflight and verification use this.
    const savedResponse=()=>generic(new Date(Date.parse(at)+1000).toISOString());
    const readSaved=async()=>questions(await savedResponse());
+   // An amendment has a new intent key, but can only target a verified, still-open
+   // enrollment and the original Update. Never invoke the review creation helper.
+   const amendment=input.amendReview;
+   const previous=new Map();
+   const verifyAmendment=snapshot=>{
+    const selected=snapshot?.reviews?.filter(r=>r.type==='Update'&&restDate(r.reviewDate)===restDate(at));
+    const exits=snapshot?.exits?.filter(e=>e.clientId===input.clientId&&e.enrollmentId===amendment.enrollmentId);
+    if(snapshot?.source!=='gwt-rpc'||snapshot.tenant!==api.tenant||snapshot.clientId!==input.clientId||
+       snapshot.enrollmentId!==amendment.enrollmentId||snapshot.providerId!==context.providerId||
+       snapshot.enrollmentType!==context.type||restDate(snapshot.projectStartDate)!==restDate(context.entryDate)||
+       exits?.length!==1||exits[0].projectExitDate!==null||selected?.length!==1||
+       selected[0].reviewId!==amendment.reviewId||!Array.isArray(selected[0].clientIds)||
+       canonical([...selected[0].clientIds].sort((a,b)=>a-b))!==canonical(internal.reviewClients??[input.clientId])||
+       (!internal.owner&&(selected[0].clientIds.length!==1||snapshot.grouped===true||snapshot.members?.length!==1||
+        snapshot.members[0].clientId!==input.clientId||snapshot.members[0].enrollmentId!==amendment.enrollmentId)))
+     fail('existing interim review changed',{code:'INTERIM_TARGET_CHANGED'});
+    return {snapshot};
+   };
+   const readAmendment=async()=>verifyAmendment(await enrollmentSession.readEnrollment({clientId:input.clientId,enrollmentId:amendment.enrollmentId}));
+   if(amendment!==undefined){
+    fields(amendment,['reviewId','enrollmentId','previousAnswers']);
+    if(!standardAnswers||yesNoWrites!=='standard'||!positive(amendment.reviewId)||!positive(amendment.enrollmentId)||
+       amendment.enrollmentId!==entry?.enrollmentId||typeof enrollmentSession?.readEnrollment!=='function'||
+       !records.some(r=>r.stage==='verified'&&r.kind==='interim'&&r.key!==input.key&&
+         r.enrollmentId===amendment.enrollmentId&&r.reviewId===amendment.reviewId))
+     fail('verified standard interim target required',{code:'INTERIM_TARGET_CHANGED'});
+    await readAmendment();
+    for(const prior of encodeAnswers(definition.questions,amendment.previousAnswers??{},{endpoint:'standalone',writeLabel:(_q,o)=>String(o.id)}))
+     previous.set(prior.virt_field_name,prior);
+   }
    const assertStandardWritable=saved=>{
     const incompatible=[...plan.scalar,...plan.yesNo,...(plan.race?[plan.race.expected]:[])].filter(expected=>{
      const row=saved.find(q=>q.virt_field_name===expected.virt_field_name);
      if(!row||row.question_type!==expected.question_type||row.question_id!=null&&row.question_id!==expected.question_id)return true;
      if(row.date_effective==null)return row.answer_value!=null&&row.answer_value!=='';
      const when=restDate(row.date_effective);
-     return !Number.isFinite(when)||when>restDate(at)||when===restDate(at)&&!sameAnswer(expected,row.answer_value);
+     const prior=previous.get(expected.virt_field_name);
+     const canReplace=prior&&expected!==plan.race?.expected&&sameAnswer(prior,row.answer_value);
+     return !Number.isFinite(when)||when>restDate(at)||when===restDate(at)&&!sameAnswer(expected,row.answer_value)&&!canReplace;
     });
     if(incompatible.length)fail('standard assessment answers conflict with stored answers at the requested time',{code:'STANDARD_ASSESSMENT_ANSWER_CONFLICT',step:'standardAnswers',fields:incompatible.map(q=>q.virt_field_name)});
    };
@@ -723,7 +755,9 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    if(kind==='interim'){
     if(!internal.readReview){requireCurrent();operation.attempted=true;}
     // The GWT helper has its own journal and authoritative reads; it owns uncertain-write reconciliation.
-    const review=internal.readReview?await internal.readReview({clientId:input.clientId,enrollmentId:record.enrollmentId}):await helpers.createInterimUpdate({clientId:input.clientId,enrollmentId:record.enrollmentId,clientIds:[input.clientId],reviewDate:at});
+    const review=internal.readReview?await internal.readReview({clientId:input.clientId,enrollmentId:record.enrollmentId}):
+     amendment?await readAmendment():await helpers.createInterimUpdate({clientId:input.clientId,enrollmentId:record.enrollmentId,clientIds:[input.clientId],reviewDate:at});
+    if(amendment)verifyAmendment(review.snapshot);
     const matches=review.snapshot.reviews.filter(r=>r.type==='Update'&&restDate(r.reviewDate)===restDate(at)&&r.clientIds.includes(input.clientId));if(matches.length!==1||record.reviewId&&record.reviewId!==matches[0].reviewId)fail('interim did not verify');record.reviewId=matches[0].reviewId;await persist();
    }
    if(kind==='exit'){
@@ -1019,7 +1053,9 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
   const details=kind==='exit'?expectedExitDetails(input):null;
   if(kind==='exit'&&(details.destinationDetails||details.reasonForLeavingOther)&&typeof exitUi.readExitDetails!=='function')fail('authoritative exit details reader required');
   if(!positive(input.headClientId)||!Array.isArray(input.members)||input.members.length<(kind==='entry'?2:1))fail('head and household members required');
-  for(const member of input.members){fields(member,['clientId','assessment']);if(!positive(member.clientId)||!object(member.assessment))fail('member client and assessment required');}
+  for(const member of input.members){fields(member,['clientId','assessment',...(kind==='interim'?['amendReview']:[])]);if(!positive(member.clientId)||!object(member.assessment))fail('member client and assessment required');}
+  const amending=kind==='interim'&&input.members.some(m=>m.amendReview!==undefined);
+  if(amending&&input.members.some(m=>!object(m.amendReview)))fail('amendment requires every selected review',{code:'INTERIM_TARGET_CHANGED'});
   input.members.sort((a,b)=>a.clientId-b.clientId);const ids=input.members.map(m=>m.clientId);
   if(new Set(ids).size!==ids.length||kind==='entry'&&!ids.includes(input.headClientId))fail('unique members including head required');
   if(kind==='entry'){if(!positive(input.householdId)||!positive(input.providerId)||!entryExitTypes.includes(input.type))fail('household, program and supported Entry/Exit type required');input.entryDate=date(input.entryDate);}
@@ -1136,7 +1172,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    };
    await validateHeadCoverage();
    await validateHeadCoverage(true);
-   const toMember=m=>['entry','addition'].includes(kind)?{key:memberKey(input.key,m.clientId),clientId:m.clientId,providerId:context.providerId,type:context.type,entryDate:context.entryDate,assessment:m.assessment}:{key:memberKey(input.key,m.clientId),enrollmentKey:memberKey(catalog[m.clientId].entryKey,m.clientId),clientId:m.clientId,...(kind==='exit'?{exitDate:input.exitDate}:{reviewDate:input.reviewDate}),assessment:m.assessment};
+   const toMember=m=>['entry','addition'].includes(kind)?{key:memberKey(input.key,m.clientId),clientId:m.clientId,providerId:context.providerId,type:context.type,entryDate:context.entryDate,assessment:m.assessment}:{key:memberKey(input.key,m.clientId),enrollmentKey:memberKey(catalog[m.clientId].entryKey,m.clientId),clientId:m.clientId,...(kind==='exit'?{exitDate:input.exitDate}:{reviewDate:input.reviewDate,...(amending?{amendReview:m.amendReview}:{})}),assessment:m.assessment};
    // Validate every member before any record mutation. The same client locks cover
    // preflight and execution, including overlaps with the single-client workflow.
    const memberForms={...record?.memberForms};
@@ -1145,7 +1181,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    const entryRoles=new Set();
    const preflight=[];
    for(const member of input.members){
-    preflight.push(await run(kind==='addition'?'entry':kind,toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,preflight:true,captureForms:forms=>{memberForms[member.clientId]=forms;},checkConcurrent:!record?.attachmentAttempted,recordEntryRole:()=>entryRoles.add(member.clientId),...memberEvidence(member.clientId),...(kind==='addition'?{pinSchema:true}:{})}));
+    preflight.push(await run(kind==='addition'?'entry':kind,toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,preflight:true,reviewClients:ids,captureForms:forms=>{memberForms[member.clientId]=forms;},checkConcurrent:!record?.attachmentAttempted,recordEntryRole:()=>entryRoles.add(member.clientId),...memberEvidence(member.clientId),...(kind==='addition'?{pinSchema:true}:{})}));
    }
    const memberDobHistory=Object.fromEntries(input.members.flatMap((member,i)=>preflight[i].historicalDobAt?[[member.clientId,preflight[i].historicalDobAt]]:[]));
    const memberDobFrom=Object.fromEntries(input.members.flatMap((member,i)=>preflight[i].historicalDobFrom?[[member.clientId,preflight[i].historicalDobFrom]]:[]));
@@ -1337,17 +1373,22 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     if(existingReviews.some(Boolean)&&existingReviews.some(r=>!r))fail('partial household review requires reconciliation');
     if(existingReviews[0]&&new Set(existingReviews.map(r=>r.reviewId)).size!==ids.length)fail('duplicate household review IDs');
     const target={clientId:ids[0],enrollmentId:catalog[ids[0]].enrollmentId};
-    operation.attempted=true;const review=await helpers.createInterimUpdate({...target,clientIds:ids,reviewDate:input.reviewDate});validateSnapshot(review.snapshot,target);
+    if(amending){
+     if(existingReviews.some((r,i)=>!r||r.reviewId!==input.members[i].amendReview.reviewId))fail('existing household review changed',{code:'INTERIM_TARGET_CHANGED'});
+    }else{
+     operation.attempted=true;const review=await helpers.createInterimUpdate({...target,clientIds:ids,reviewDate:input.reviewDate});validateSnapshot(review.snapshot,target);
+    }
     const readReview=async target=>{
      const snapshot=await readTarget(target),reviews=snapshot.reviews.filter(r=>r.type==='Update'&&restDate(r.reviewDate)===restDate(input.reviewDate));
      if(reviews.length!==1||!positive(reviews[0].reviewId)||canonical([...reviews[0].clientIds].sort((a,b)=>a-b))!==canonical(ids))fail('household review membership mismatch');
+     if(amending&&reviews[0].reviewId!==input.members.find(m=>m.clientId===target.clientId).amendReview.reviewId)fail('existing household review changed',{code:'INTERIM_TARGET_CHANGED'});
      const known=record.members[target.clientId]?.reviewId;if(known&&known!==reviews[0].reviewId)fail('household review identity changed');
      return {snapshot};
     };
     // Pin every member's distinct review ID before writing any member's answers.
     for(const clientId of ids){const enrollmentId=catalog[clientId].enrollmentId,{snapshot}=await readReview({clientId,enrollmentId});record.members[clientId]??={clientId,enrollmentId};record.members[clientId].reviewId=snapshot.reviews.find(r=>r.type==='Update'&&restDate(r.reviewDate)===restDate(input.reviewDate)).reviewId;await persist();}
     if(new Set(ids.map(id=>record.members[id].reviewId)).size!==ids.length)fail('duplicate household review IDs');
-    for(const member of input.members){record.members[member.clientId]=await run('interim',toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,...memberEvidence(member.clientId),findEnrollment:findMember(member.clientId),readReview});await persist();}
+    for(const member of input.members){record.members[member.clientId]=await run('interim',toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,...memberEvidence(member.clientId),reviewClients:ids,findEnrollment:findMember(member.clientId),readReview});await persist();}
    }else if(kind==='exit'){
     const target={clientId:ids[0],enrollmentId:catalog[ids[0]].enrollmentId};
     const normalizeLabel=value=>typeof value==='string'?value.replace(/\s*\(HUD\)\s*$/,'').trim():value;
