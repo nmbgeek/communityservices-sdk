@@ -116,6 +116,40 @@ for(const committed of [false,true])test('UI timeout with later readback, commit
  assert.doesNotMatch(JSON.stringify(events),/Female|Male|private|999001234/);
 });
 
+test('read back an interrupted Sex save after removal of a curly apostrophe without replaying it',async()=>{
+ const request=input({sex:'Female'}),options={verifySexAfterApostropheRemoval:{reviewedFirstName:"Syn'thetic"}};
+ for(const scenario of ['verified','wrong-sex','another-name','protected','changed-again','wrong-position','no-attempt']){
+  const f=fixture(),helper=f.helper(()=>{});let saves=0;
+  f.setRest({firstName:'Syn’thetic'});
+  f.ui.updateSex=async({beforeSave,afterSaveClick})=>{
+   await beforeSave();saves++;afterSaveClick();throw Error('interrupted');
+  };
+  if(scenario==='no-attempt'){
+   await assert.rejects(helper.update(request,options));assert.equal(saves,0);assert.equal(f.entries.size,0);continue;
+  }
+  await assert.rejects(helper.update(request));
+  f.setRest({firstName:scenario==='another-name'?'Other':'Synthetic'});
+  if(scenario!=='wrong-sex')f.setSex('Female');
+  if(scenario==='protected')f.setRest({phone:'changed'});
+  if(scenario==='changed-again'){
+   const inspect=f.ui.inspect;let reads=0;
+   f.ui.inspect=async()=>{if(++reads===2)f.setRest({lastName:'Changed'});return inspect();};
+  }
+  const receipt=()=>[...f.entries.values()][0][0],original=receipt();
+  if(scenario==='verified'){
+   await assert.rejects(helper.update(request));
+   assert.equal((await helper.update(request,options)).outcome,'verified');
+   assert.equal((await helper.update(request,options)).outcome,'already-present');
+   assert.deepEqual(receipt(),{...original,stage:'verified',sexVerifiedAfterApostropheRemoval:true});
+   assert.doesNotMatch(JSON.stringify(receipt()),/Syn|999001234/);
+  }else{
+   await assert.rejects(helper.update(request,scenario==='wrong-position'?{verifySexAfterApostropheRemoval:{reviewedFirstName:"Synt'hetic"}}:options));
+   assert.deepEqual(receipt(),original);
+  }
+  assert.equal(saves,1);assert.equal(f.counts().restWrites,0);
+ }
+});
+
 test('protected discrepancies survive restarts and legacy whole-record journals retain the replay guard',async()=>{
  for(const legacy of [false,true]){
   const f=fixture(),events=[],put=f.api.clients.update;let puts=0;
@@ -199,8 +233,22 @@ test('a successful readback of a PUT with a lost response retains first failure 
 const aliasOptions={normalizeAliasParentheses:true};
 const journal=f=>[...f.entries.values()][0][0];
 
+test('alias cleanup also handles punctuation without parentheses and verifies a blank alias once',async()=>{
+ for(const [raw,expected] of [['José O’Neil / Jr. #2','Jose-ONeil-Jr-2'],['Anne-Marie42','Anne-Marie42'],['李',''],['***','']]){
+  const f=fixture(),request=input({middleName:'New'});
+  f.setRest({search_alias:raw});
+  assert.equal(normalizeProfileAlias(raw),expected);
+  assert.equal(normalizeProfileAlias(expected),expected);
+  await f.helper().update(request,aliasOptions);
+  assert.equal((await f.helper().update(request,aliasOptions)).outcome,'already-present');
+  assert.equal(f.getRest().search_alias,expected);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.getRest().lastName,'Client');
+ }
+});
+
 test('an inherited alias is cleaned only during a required save',async()=>{
- const f=fixture(),alias=' A(B) [C] ',cleaned=' AB [C] ';
+ const f=fixture(),alias=' A(B) [C] ',cleaned='A-B-C';
  assert.equal(normalizeProfileAlias(alias),cleaned);
  f.setRest({search_alias:alias});
  await f.helper().update(input({middleName:'Old'}),aliasOptions);
@@ -332,6 +380,10 @@ test('Client Record DOM verifies an alias and Sex save and classifies validation
    await page.goto(base+'index.html');
    const ui=createClientProfileUi({page}),{values}=await ui.inspect(1);
    let reservations=0,clicks=0;
+   if(mode==='saved')await assert.rejects(ui.updateSex({
+    clientId:1,expected:{...values,sex:'Female'},sex:'Female',requireUnchangedSex:true,
+    beforeSave:async()=>{reservations++;},
+   }),/changed before Sex save/);
    const result=ui.updateSex({clientId:1,expected:values,sex:'Female',normalizeAliasParentheses:true,
     beforeSave:async()=>{reservations++;},afterSaveClick:()=>{clicks++;}});
    if(mode==='saved'){
@@ -348,4 +400,163 @@ test('Client Record DOM verifies an alias and Sex save and classifies validation
    await page.close();
   }
  }finally{await browser.close();}
+});
+
+for(const retry of [false,true])test(`Sex save strips only partial SSN placeholders, retry=${retry}`,async()=>{
+ const f=fixture(),pattern='XXXXX9274',opts={restorePartialSsnAfterSex:pattern};
+ f.setRest({socSecNo:pattern,ssnDataQuality:'Partial'});
+ const save=f.ui.updateSex;
+ f.ui.updateSex=async args=>{await save(args);f.setRest({socSecNo:'9274'});return f.ui.inspect();};
+ const request=input({sex:'Female',veteranStatus:'Yes (HUD)'});
+ if(retry)await assert.rejects(f.helper().update(request),/mismatch/);
+ const put=f.api.clients.update;
+ f.api.clients.update=async args=>{await put(args);throw Error('lost response');};
+ assert.equal((await f.helper().update(request,opts)).outcome,'verified');
+ assert.equal((await f.helper().update(request,opts)).outcome,'already-present');
+ assert.equal(f.getRest().socSecNo,pattern);
+ assert.equal(f.getRest().ssnDataQuality,'Partial');
+ assert.deepEqual(f.counts(),{restWrites:2,uiWrites:1});
+ assert.ok(!JSON.stringify([...f.entries.values()]).includes(pattern));
+});
+for(const scenario of ['reordered','different','full','blank','wrong-pattern','protected','other-edit','sex','race','not-saved','prior-failure'])
+ test(`never guess, overwrite drift or replay a partial SSN repair: ${scenario}`,async()=>{
+ const f=fixture(),pattern='XXXXX9274',request=input({sex:'Female'});
+ f.setRest({socSecNo:pattern});
+ const save=f.ui.updateSex;
+ f.ui.updateSex=async args=>{await save(args);f.setRest({socSecNo:'9274'});return f.ui.inspect();};
+ await assert.rejects(f.helper().update(request));
+ const opts={restorePartialSsnAfterSex:scenario==='wrong-pattern'?'XXXXX9284':pattern};
+ if(scenario==='protected')f.setRest({phone:'changed'});
+ if(scenario==='other-edit')f.setRest({middleName:'Changed'});
+ if(scenario==='sex')f.setSex('Male');
+ for(const [key,socSecNo] of Object.entries({reordered:'9724',different:'9284',full:'927451234',blank:''}))
+  if(scenario===key)f.setRest({socSecNo});
+ if(scenario==='race'){
+  const read=f.ui.inspect;let reads=0;
+  f.ui.inspect=()=>{if(++reads===2)f.setRest({socSecNo:'9284'});return read();};
+ }
+ let attempts=0;
+ f.api.clients.update=async()=>{attempts++;throw Error('interrupted');};
+ if(scenario==='prior-failure')[...f.entries.values()][0][0].partialRestoreAttempted=true;
+ await assert.rejects(f.helper().update(request,opts));
+ await assert.rejects(f.helper().update(request,opts));
+ assert.equal(attempts,scenario==='not-saved'?1:0);
+ assert.equal(f.counts().uiWrites,1);
+});
+
+for(const mode of ['clear','wrong-prefix','no-approval','changed','unconfirmed'])test('operator correction of a stripped prefix: '+mode,async()=>{
+ const f=fixture(),pattern='927XXXXXX',request=input({sex:'Female'});
+ const helper=f.helper(()=>{});
+ const opts={clearStrippedPartialAfterSex:{approvedOriginal:mode==='wrong-prefix'?'928XXXXXX':pattern}};
+ await assert.rejects(helper.update(request,opts));
+ f.setRest({socSecNo:pattern,ssnDataQuality:'Partial'});
+ const save=f.ui.updateSex;
+ f.ui.updateSex=async args=>{await save(args);f.setRest({socSecNo:'927'});return f.ui.inspect();};
+ await assert.rejects(helper.update(request,{restorePartialSsnAfterSex:pattern}));
+ const old=[...f.entries.values()][0][0];
+ if(mode==='changed')f.setRest({socSecNo:'927001234'});
+ let attempts=0;
+ if(mode==='unconfirmed')f.api.clients.update=async()=>{attempts++;throw Error('timeout');};
+ if(mode==='clear'){
+  assert.equal((await helper.update(request,opts)).outcome,'verified');
+  assert.equal((await helper.update(request)).outcome,'already-present');
+  assert.equal(f.getRest().socSecNo,'');
+  assert.equal(f.getRest().ssnDataQuality,'Partial');
+  assert.equal([...f.entries.values()][0][0].partialClearedFrom.uiExpectedHash,old.uiExpectedHash);
+  assert.ok(!JSON.stringify([...f.entries.values()]).includes(pattern));
+ }else{
+  for(let i=0;i<2;i++)await assert.rejects(helper.update(request,mode==='no-approval'?{}:opts));
+ }
+ assert.equal(attempts,mode==='unconfirmed'?1:0);
+ assert.deepEqual(f.counts(),{restWrites:mode==='clear'?1:0,uiWrites:1});
+});
+
+async function rejectedAlias(){
+ const f=fixture();f.setSex('');
+ const update=f.ui.updateSex;
+ f.ui.updateSex=async({beforeSave,afterSaveClick})=>{
+  await beforeSave();afterSaveClick();throw Object.assign(Error('validation'),{code:'PROFILE_UI_NAME_ALIAS_CHARACTERS'});
+ };
+ const request=input({sex:'Female'}),helper=f.helper(()=>{});
+ await assert.rejects(helper.update(request),/validation/);
+ f.ui.updateSex=update;f.setRest({search_alias:'Later Alias'});
+ return {f,helper,request};
+}
+const keepAlias={preserveChangedAlias:true,aliasValidationRejected:true};
+test('only the alias changed: preserve it and reconcile without a PUT',async()=>{
+ for(const already of [true,false]){
+  const {f,helper,request}=await rejectedAlias();
+  if(already)f.setSex('Female');
+  assert.equal((await helper.update(request,keepAlias)).outcome,'verified');
+  assert.equal((await helper.update(request,keepAlias)).outcome,'already-present');
+  assert.equal(f.getRest().search_alias,'Later Alias');
+  assert.deepEqual(f.counts(),{restWrites:0,uiWrites:already?0:1});
+  assert.ok(!JSON.stringify([...f.entries.values()]).includes('Later Alias'));
+ }
+});
+test('alias drift cannot hide protected changes or authorize replay after an unknown response',async()=>{
+ for(const change of ['missing-proof','phone','name','sex','new-edit','lost']){
+  const {f,helper,request}=await rejectedAlias();
+  if(change==='phone')f.setRest({phone:'changed'});
+  if(change==='name')f.setRest({lastName:'Different'});
+  if(change==='sex')f.setSex('Male');
+  let attempts=0;
+  if(change==='new-edit'||change==='lost')f.ui.updateSex=async({beforeSave})=>{
+   if(change==='new-edit')f.setRest({search_alias:'Changed again'});
+   await beforeSave();attempts++;throw Error('lost');
+  };
+  const options=change==='missing-proof'?{preserveChangedAlias:true}:keepAlias;
+  await assert.rejects(helper.update(request,options));
+  if(change==='lost')await assert.rejects(helper.update(request,options));
+  assert.equal(attempts,change==='lost'?1:0);
+  assert.deepEqual(f.counts(),{restWrites:0,uiWrites:0});
+ }
+});
+
+test('label planning shares one verified form but keeps post-write inspection and retry reads',async()=>{
+ const f=fixture(),helper=f.helper(),request=input({veteranStatus:'Yes (HUD)'}),scope={};
+ let inspections=0;const read=f.ui.inspect;
+ f.ui.inspect=async id=>{inspections++;return read(id);};
+ const plan=await helper.read(1,{scope,key:request.key});
+ plan.values.lastName='Never use caller values';
+ await helper.update(request,{planningScope:scope});
+ assert.equal(inspections,2);assert.equal(f.calls[0].lastName,'Client');
+ await helper.read(1,{scope,key:request.key});
+ await helper.update(request,{planningScope:scope});
+ assert.equal(inspections,4);assert.equal(f.calls.length,1);
+});
+
+test('planning never overrides drift, protected changes or a missing live choice',async()=>{
+ for(const change of [{lastName:'Changed'},{phone:'Changed'},{isActive:false}]){
+  const f=fixture(),helper=f.helper(),scope={};
+  await helper.read(1,{scope,key:'stable'});f.setRest(change);
+  await assert.rejects(helper.update(input({veteranStatus:'Yes (HUD)'}),{planningScope:scope}));
+  assert.deepEqual(f.counts(),{restWrites:0,uiWrites:0});
+ }
+ const f=fixture(),helper=f.helper(),scope={};
+ await helper.read(1,{scope,key:'stable'});
+ await assert.rejects(helper.update(input({veteranStatus:'Unavailable'}),{planningScope:scope}),/Unavailable Client Record choice/);
+ assert.equal(f.calls.length,0);
+});
+
+test('an alias repair, different key, helper or token always inspects again',async()=>{
+ for(const kind of ['key','helper','scope','intervening read','alias']){
+  const f=fixture(),helper=f.helper(),scope={};
+  if(kind==='alias')f.setRest({search_alias:'A(B)'});
+  await helper.read(1,{scope,key:kind==='key'?'other':'stable'});
+  if(kind==='intervening read')await helper.read(1);
+  f.ui.inspect=async()=>{throw Error('fresh inspection');};
+  await assert.rejects((kind==='helper'?f.helper():helper).update(input({veteranStatus:'Yes (HUD)'}),{planningScope:kind==='scope'?{}:scope}),/fresh inspection/);
+  assert.equal(f.calls.length,0);
+ }
+});
+
+test('expired profile planning reads require a new inspection',async t=>{
+ const f=fixture(),helper=f.helper(),scope={};
+ await helper.read(1,{scope,key:'stable'});
+ const later=performance.now()+6000;
+ t.mock.method(performance,'now',()=>later);
+ f.ui.inspect=async()=>{throw Error('fresh inspection');};
+ await assert.rejects(helper.update(input({veteranStatus:'Yes (HUD)'}),{planningScope:scope}),/fresh inspection/);
+ assert.equal(f.calls.length,0);
 });

@@ -63,12 +63,12 @@ export function createClientProfileUi({page}) {
   return {values,choices};
  };
  const inspect=clientId=>withPageLock(page,async()=>{await open(clientId);try{return await read();}finally{await cancel();}});
- const updateSex=({clientId,sex,expected,beforeSave,afterSaveClick,normalizeAliasParentheses=false})=>withPageLock(page,async()=>{
+ const updateSex=({clientId,sex,expected,beforeSave,afterSaveClick,requireUnchangedSex=false,normalizeAliasParentheses=false})=>withPageLock(page,async()=>{
   await open(clientId);let attempted=false,verified=false;
   try{
    const current=await read();
    if(!current.choices.sex.includes(sex))throw Error('Sex option unavailable');
-   for(const [key,value] of Object.entries(expected))if(key!=='sex'&&current.values[key]!==value)throw Error('Client Record changed before Sex save');
+   for(const [key,value] of Object.entries(expected))if((requireUnchangedSex||key!=='sex')&&current.values[key]!==value)throw Error('Client Record changed before Sex save');
    if(normalizeAliasParentheses){
     if(current.values.sex!==expected.sex||normalizeProfileAlias(expected.search_alias)===expected.search_alias)throw Error('Client Record changed before alias and Sex save');
     await row('Alias').locator('input').fill(normalizeProfileAlias(expected.search_alias));

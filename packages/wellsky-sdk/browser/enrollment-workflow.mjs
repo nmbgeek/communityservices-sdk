@@ -22,9 +22,9 @@ const positive=v=>Number.isSafeInteger(v)&&v>0;
 const validGroupId=v=>positive(v)||typeof v==='string'&&/^[a-zA-Z0-9_-]+$/.test(v);
 const canonical=v=>JSON.stringify(v,(_,x)=>object(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
 const hash=v=>createHash('sha256').update(canonical(v)).digest('hex');
-function journalSchema(discovered){
- const {provider,entry,interim}=discovered;
- return hash({providerId:provider.providerId,entry:{assessment:entry.assessment,questions:entry.definition.questions},interim:{assessment:interim.assessment,questions:interim.definition.questions}});
+function journalSchema({provider,entry,interim}, projectQuestions = questions => questions){
+ const phase=({assessment,definition})=>({assessment,questions:projectQuestions(definition.questions)});
+ return hash({providerId:provider.providerId,entry:phase(entry),interim:phase(interim)});
 }
 const staffReviewCodes=new Set(['DOB_HISTORY_CONFLICT','DOB_HISTORY_EVIDENCE_UNAVAILABLE','DOB_HISTORICAL_BACKFILL_UNSUPPORTED','HOUSEHOLD_MEMBERSHIP_AMBIGUOUS']);
 const fail=(message,options)=>{throw new EnrollmentWorkflowError(message,{committed:false,...options});};
@@ -196,20 +196,36 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
   return snapshot;
  };
  const formCache=metadataCache===undefined?undefined:createFormMetadataCache({config:metadataCache,api,discovery,enrollmentSession,writeLabel,tenantScope,locationsByType,hash,date,fail});
+ // Keep the catalog's shape checks, normalization and system-provider exclusion
+ // for the single-provider route. Only list-only adapters need pagination.
+ const programFor=async providerId=>{
+  let reader=api;
+  if(typeof api.providers.get==='function'){
+   const response=await api.providers.get({path:{providerId}});
+   const values=toItems(response);
+   if(values.length!==1||values[0]?.providerId!==providerId||object(response)&&'count' in response&&response.count!==1)fail('active operational program required');
+   reader={providers:{list:async()=>({count:1,values})}};
+  }
+  const catalog=await readProgramCatalog(reader);
+  const providers=catalog.providers.filter(p=>p.providerId===providerId);
+  if(providers.length!==1)fail('active operational program required');
+  return providers[0];
+ };
  const discover=async(input,includeExit=false,{refreshPhase,legacy=false}={})=>{
   fields(input,['clientId','providerId','type','entryDate']);if(!positive(input.clientId)||!positive(input.providerId)||!entryExitTypes.includes(input.type))fail('client, provider and supported Entry/Exit type required');const at=date(input.entryDate);
   const locations=locationsByType[input.type];if(!locations||includeExit&&!locations.exit)fail(`assessment locations required for ${input.type}${includeExit?' including exit':''}`,{code:'ASSESSMENT_LOCATIONS_REQUIRED'});
   const client=toItems(await api.clients.get({path:{clientId:input.clientId}}));if(client.length!==1||client[0].clientId!==input.clientId||client[0].isActive===false)fail('active client required');
-  const catalog=await readProgramCatalog(api);const providers=catalog.providers.filter(p=>p.providerId===input.providerId);if(providers.length!==1)fail('active operational program required');
+  const provider=await programFor(input.providerId);
   if(formCache&&!legacy){
    const phases=includeExit?['entry','interim','exit']:['entry','interim'];
-   return {provider:providers[0],...await formCache.resolve(input,phases,refreshPhase)};
+   return {provider,...await formCache.resolve(input,phases,refreshPhase)};
   }
   const configuration=await discovery.getProviderAssessments({providerId:input.providerId});if(configuration.providerId!==input.providerId)fail('provider discovery mismatch');
-  const resolved={};
+  const resolved={},definitions=new Map();
   for(const phase of ['entry','interim',...(includeExit?['exit']:[])]){
    const matches=configuration.defaults.filter(d=>d.location===locations[phase]);if(matches.length!==1||matches[0].resolution!=='resolved'||!matches[0].assessment?.code)fail('program assessment default unresolved');
-   const assessment=matches[0].assessment;const definition=await api.assessments.getDefinition({clientId:input.clientId,assessmentCode:assessment.code,effectiveDate:at,refresh:true});
+   const assessment=matches[0].assessment;const definition=definitions.get(assessment.code)??await api.assessments.getDefinition({clientId:input.clientId,assessmentCode:assessment.code,effectiveDate:at,refresh:true});
+   definitions.set(assessment.code,definition);
    if(definition.tenant!==api.tenant||definition.assessmentCode!==assessment.code)fail('assessment metadata incomplete');
    resolved[phase]={assessment,definition};
   }
@@ -220,7 +236,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    if(picklistOptions?.clientId!==input.clientId)fail('picklist catalog client mismatch',{code:'PICKLIST_CATALOG_CONTEXT_MISMATCH'});
    for(const {definition}of Object.values(resolved))createCatalogWriteLabelResolver(definition,picklistOptions);
   }
-  return {provider:providers[0],...resolved,...(picklistOptions?{picklistOptions}:{})};
+  return {provider,...resolved,...(picklistOptions?{picklistOptions}:{})};
  };
  const changed=(refreshed,cause)=>{
   const error=new EnrollmentWorkflowError('assessment form changed; rebuild the plan from the refreshed discovery',{code:'FORM_REVISION_CHANGED',cause});
@@ -234,13 +250,13 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
  };
  const scope=clientId=>JSON.stringify([tenantScope,'enrollment-workflow',clientId]);
  const reservationScope=clientId=>JSON.stringify([tenantScope,'household-workflow-reservation',clientId]);
- const {correctEntry,resolveEntryCorrection}=createEntryCorrector({api,store,enrollmentSession,writeLabel,verifyReplacementVisibility,listEnrollments:(clientId,writeAttempted)=>enrollments(api,clientId,{enrollmentSession,writeAttempted}),discover,refreshAfter,changed,scope,reservationScope,makeError:(reason,options)=>new EnrollmentWorkflowError(reason,options)});
+ const {correctEntry,resolveEntryCorrection}=createEntryCorrector({api,store,journalSchema,enrollmentSession,writeLabel,verifyReplacementVisibility,listEnrollments:(clientId,writeAttempted)=>enrollments(api,clientId,{enrollmentSession,writeAttempted}),discover,refreshAfter,changed,scope,reservationScope,makeError:(reason,options)=>new EnrollmentWorkflowError(reason,options)});
  const registerEntryRows=createEntryRowRegistrar({api,store,enrollmentSession,discover,scope,reservationScope,makeError:(reason,options)=>new EnrollmentWorkflowError(reason,options)});
  const discoverHouseholdEnrollment=createHouseholdEnrollmentDiscovery({api,enrollmentSession,makeError:(reason,options)=>new EnrollmentWorkflowError(reason,options)});
  const run=async(kind,raw,internal={})=>{
   const operation=internal.operation??{attempted:false};
   const standaloneExit=kind==='exit'&&internal.standaloneExit===true;
-  fields(raw,kind==='entry'?['key','clientId','providerId','type','entryDate','assessment']:['key','enrollmentKey','clientId',kind==='exit'?'exitDate':'reviewDate','assessment',...(standaloneExit?['destination','reasonForLeaving','destinationDetails','reasonForLeavingOther']:[])]);
+  fields(raw,kind==='entry'?['key','clientId','providerId','type','entryDate','assessment']:['key','enrollmentKey','clientId',kind==='exit'?'exitDate':'reviewDate','assessment',...(kind==='interim'?['amendReview']:[]),...(standaloneExit?['destination','reasonForLeaving','destinationDetails','reasonForLeavingOther']:[])]);
   const input=structuredClone(raw);key(input.key);if(!positive(input.clientId))fail('client ID required');
   if(kind==='entry'){if(!positive(input.providerId)||!entryExitTypes.includes(input.type))fail('program and supported Entry/Exit type required');input.entryDate=date(input.entryDate);}else{key(input.enrollmentKey);if(kind==='addition')input.entryDate=date(input.entryDate);else if(kind==='exit')input.exitDate=date(input.exitDate);else input.reviewDate=date(input.reviewDate);}
   if(!object(input.assessment))fail('assessment plan required');
@@ -308,7 +324,9 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     // catalogs before resolving choices for a new write, including carried values.
     if(currentForms.schemaRevision && usesLookupChoices(currentForms[kind].definition,input.assessment) && formCache.isCurrent(discoveryInput)){
      cachedForms=currentForms;
-     currentForms=await discover(discoveryInput,kind==='exit',{refreshPhase:'catalog-'+kind});
+     // Same discovery, client, provider and instant. Refresh the live choices only.
+     // Drift recovery and the next member/phase still run full discovery.
+     currentForms={provider:cachedForms.provider,...await formCache.resolve(discoveryInput,phases,'catalog-'+kind)};
     }
     refreshOnDrift=cause=>refreshAfter(discoveryInput,kind,currentForms,cause);
    }catch(error){
@@ -518,19 +536,52 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    const generic=async dateEffective=>observe(await api.assessments.get({path,query:{dateEffective}}));
    // An undated read omits rows dated after the server's current time, which can include this
    // assessment's own rows. Read at the later of now and the assessment instant.
-   const currentResponse=()=>generic(new Date(Math.max(Date.now(),Date.parse(at)+1000)).toISOString().slice(0,19)+'Z');
+   const currentInstant=()=>new Date(Math.max(Date.now(),Date.parse(at)+1000)).toISOString().slice(0,19)+'Z';
+   const currentResponse=()=>generic(currentInstant());
    const readCurrent=async()=>questions(await currentResponse());
    // A generic read at exactly the effective instant returns null for yes/no answers saved at
    // that instant; one second later returns them. Scalar preflight and verification use this.
    const savedResponse=()=>generic(new Date(Date.parse(at)+1000).toISOString());
    const readSaved=async()=>questions(await savedResponse());
+   // An amendment has a new intent key, but can only target a verified, still-open
+   // enrollment and the original Update. Never invoke the review creation helper.
+   const amendment=input.amendReview;
+   const previous=new Map();
+   const verifyAmendment=snapshot=>{
+    const selected=snapshot?.reviews?.filter(r=>r.type==='Update'&&restDate(r.reviewDate)===restDate(at));
+    const exits=snapshot?.exits?.filter(e=>e.clientId===input.clientId&&e.enrollmentId===amendment.enrollmentId);
+    if(snapshot?.source!=='gwt-rpc'||snapshot.tenant!==api.tenant||snapshot.clientId!==input.clientId||
+       snapshot.enrollmentId!==amendment.enrollmentId||snapshot.providerId!==context.providerId||
+       snapshot.enrollmentType!==context.type||restDate(snapshot.projectStartDate)!==restDate(context.entryDate)||
+       exits?.length!==1||exits[0].projectExitDate!==null||selected?.length!==1||
+       selected[0].reviewId!==amendment.reviewId||!Array.isArray(selected[0].clientIds)||
+       canonical([...selected[0].clientIds].sort((a,b)=>a-b))!==canonical(internal.reviewClients??[input.clientId])||
+       (!internal.owner&&(selected[0].clientIds.length!==1||snapshot.grouped===true||snapshot.members?.length!==1||
+        snapshot.members[0].clientId!==input.clientId||snapshot.members[0].enrollmentId!==amendment.enrollmentId)))
+     fail('existing interim review changed',{code:'INTERIM_TARGET_CHANGED'});
+    return {snapshot};
+   };
+   const readAmendment=async()=>verifyAmendment(await enrollmentSession.readEnrollment({clientId:input.clientId,enrollmentId:amendment.enrollmentId}));
+   if(amendment!==undefined){
+    fields(amendment,['reviewId','enrollmentId','previousAnswers']);
+    if(!standardAnswers||yesNoWrites!=='standard'||!positive(amendment.reviewId)||!positive(amendment.enrollmentId)||
+       amendment.enrollmentId!==entry?.enrollmentId||typeof enrollmentSession?.readEnrollment!=='function'||
+       !records.some(r=>r.stage==='verified'&&r.kind==='interim'&&r.key!==input.key&&
+         r.enrollmentId===amendment.enrollmentId&&r.reviewId===amendment.reviewId))
+     fail('verified standard interim target required',{code:'INTERIM_TARGET_CHANGED'});
+    await readAmendment();
+    for(const prior of encodeAnswers(definition.questions,amendment.previousAnswers??{},{endpoint:'standalone',writeLabel:(_q,o)=>String(o.id)}))
+     previous.set(prior.virt_field_name,prior);
+   }
    const assertStandardWritable=saved=>{
     const incompatible=[...plan.scalar,...plan.yesNo,...(plan.race?[plan.race.expected]:[])].filter(expected=>{
      const row=saved.find(q=>q.virt_field_name===expected.virt_field_name);
      if(!row||row.question_type!==expected.question_type||row.question_id!=null&&row.question_id!==expected.question_id)return true;
      if(row.date_effective==null)return row.answer_value!=null&&row.answer_value!=='';
      const when=restDate(row.date_effective);
-     return !Number.isFinite(when)||when>restDate(at)||when===restDate(at)&&!sameAnswer(expected,row.answer_value);
+     const prior=previous.get(expected.virt_field_name);
+     const canReplace=prior&&expected!==plan.race?.expected&&sameAnswer(prior,row.answer_value);
+     return !Number.isFinite(when)||when>restDate(at)||when===restDate(at)&&!sameAnswer(expected,row.answer_value)&&!canReplace;
     });
     if(incompatible.length)fail('standard assessment answers conflict with stored answers at the requested time',{code:'STANDARD_ASSESSMENT_ANSWER_CONFLICT',step:'standardAnswers',fields:incompatible.map(q=>q.virt_field_name)});
    };
@@ -556,14 +607,18 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    }
    if(!record||changedIntent)requireCurrent();
    const initial=questions(initialResponse);
-   if((!record||changedIntent)&&standardAnswers&&(plan.scalar.length||plan.yesNo.length||plan.race))assertStandardWritable(await readSaved());
-   if((!record||changedIntent)&&!standardAnswers&&plan.scalar.length)assertScalarInsertable(await readSaved());
-   const current=await readCurrent();
+   // This cache ends at preflight. Never share a read with reconciliation or verification.
+   let preflightSaved;
+   const savedForValidation=()=>preflightSaved??=readSaved();
+   if((!record||changedIntent)&&standardAnswers&&(plan.scalar.length||plan.yesNo.length||plan.race))assertStandardWritable(await savedForValidation());
+   if((!record||changedIntent)&&!standardAnswers&&plan.scalar.length)assertScalarInsertable(await savedForValidation());
+   const now=currentInstant();
+   const current=Date.parse(now)===Date.parse(at)+1000?await savedForValidation():questions(await generic(now));
    const roleFrom=rows=>rows.find(q=>q.virt_field_name==='HUD_RELATIONTOHOH');
    const initialRole=roleFrom(initial),currentHead=roleFrom(current);
    const carriesRole=allowConcurrentMemberEnrollments && entry && headQuestion &&
     plan.mandatory.some(m=>m.virt_field_name==='HUD_RELATIONTOHOH');
-   const savedRole=carriesRole?roleFrom(await readSaved()):undefined;
+   const savedRole=carriesRole?roleFrom(await savedForValidation()):undefined;
    const inherited=await verifyConcurrentEntryRoles({
     clientId:input.clientId,expectedHeadClientId:expectedHead,entry:allowConcurrentMemberEnrollments?entry:null,providerName:discovered.provider.providerName,
     question:headQuestion,observations:[{row:initialRole,asOf:restDate(at)},{row:currentHead,asOf:Math.max(Date.now(),restDate(at))},{row:savedRole,asOf:restDate(at)+1000}],
@@ -717,17 +772,20 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     const id=record.enrollmentId??record.steps.enrollment?.value??entry?.enrollmentId;if(id&&(!found[0]||found[0].enrollmentId!==id))fail('saved enrollment missing or changed');
     return {found:found.length===1,value:found[0]?.enrollmentId};
    };
+   let exitSnapshot;
    if(kind==='entry')record.enrollmentId=await step('enrollment',findEnrollment,()=>api.enrollments.createEntryAssessment({body:{clientId:input.clientId,providerId:input.providerId,type:input.type,projectStartDate:input.entryDate}}));
-   else {const found=await findEnrollment();if(!found.found)fail('saved enrollment missing');record.enrollmentId=entry.enrollmentId;}
+   else {const found=await findEnrollment();if(!found.found)fail('saved enrollment missing');record.enrollmentId=entry.enrollmentId;exitSnapshot=found.snapshot;}
    await persist();
    if(kind==='interim'){
     if(!internal.readReview){requireCurrent();operation.attempted=true;}
     // The GWT helper has its own journal and authoritative reads; it owns uncertain-write reconciliation.
-    const review=internal.readReview?await internal.readReview({clientId:input.clientId,enrollmentId:record.enrollmentId}):await helpers.createInterimUpdate({clientId:input.clientId,enrollmentId:record.enrollmentId,clientIds:[input.clientId],reviewDate:at});
+    const review=internal.readReview?await internal.readReview({clientId:input.clientId,enrollmentId:record.enrollmentId}):
+     amendment?await readAmendment():await helpers.createInterimUpdate({clientId:input.clientId,enrollmentId:record.enrollmentId,clientIds:[input.clientId],reviewDate:at});
+    if(amendment)verifyAmendment(review.snapshot);
     const matches=review.snapshot.reviews.filter(r=>r.type==='Update'&&restDate(r.reviewDate)===restDate(at)&&r.clientIds.includes(input.clientId));if(matches.length!==1||record.reviewId&&record.reviewId!==matches[0].reviewId)fail('interim did not verify');record.reviewId=matches[0].reviewId;await persist();
    }
    if(kind==='exit'){
-    const exit=standaloneExit?await step('exit',inspectStandaloneExit,()=>exitUi.saveExit(exitInput)):await internal.readExit({clientId:input.clientId,enrollmentId:record.enrollmentId});
+    const exit=standaloneExit?await step('exit',inspectStandaloneExit,()=>exitUi.saveExit(exitInput)):await internal.readExit({clientId:input.clientId,enrollmentId:record.enrollmentId},exitSnapshot);
     if(Object.hasOwn(record,'exitSubgroupId')&&record.exitSubgroupId!==exit.exitSubgroupId)fail('exit identity changed');
     record.projectExitDate=exit.projectExitDate;record.exitSubgroupId=exit.exitSubgroupId;await persist();
    }
@@ -1019,7 +1077,9 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
   const details=kind==='exit'?expectedExitDetails(input):null;
   if(kind==='exit'&&(details.destinationDetails||details.reasonForLeavingOther)&&typeof exitUi.readExitDetails!=='function')fail('authoritative exit details reader required');
   if(!positive(input.headClientId)||!Array.isArray(input.members)||input.members.length<(kind==='entry'?2:1))fail('head and household members required');
-  for(const member of input.members){fields(member,['clientId','assessment']);if(!positive(member.clientId)||!object(member.assessment))fail('member client and assessment required');}
+  for(const member of input.members){fields(member,['clientId','assessment',...(kind==='interim'?['amendReview']:[])]);if(!positive(member.clientId)||!object(member.assessment))fail('member client and assessment required');}
+  const amending=kind==='interim'&&input.members.some(m=>m.amendReview!==undefined);
+  if(amending&&input.members.some(m=>!object(m.amendReview)))fail('amendment requires every selected review',{code:'INTERIM_TARGET_CHANGED'});
   input.members.sort((a,b)=>a.clientId-b.clientId);const ids=input.members.map(m=>m.clientId);
   if(new Set(ids).size!==ids.length||kind==='entry'&&!ids.includes(input.headClientId))fail('unique members including head required');
   if(kind==='entry'){if(!positive(input.householdId)||!positive(input.providerId)||!entryExitTypes.includes(input.type))fail('household, program and supported Entry/Exit type required');input.entryDate=date(input.entryDate);}
@@ -1119,7 +1179,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    const readTarget=async(target,options)=>validateSnapshot(await enrollmentSession.readEnrollment(target),target,options);
    // The original head must cover every member's enrollment interval. A household
    // designation alone is insufficient once that person's program enrollment ends.
-   const validateHeadCoverage=async(projected=false)=>{
+   const validateHeadCoverage=async(checkProjection=false)=>{
     const enrollmentId=catalog[input.headClientId]?.enrollmentId??record?.members[input.headClientId]?.enrollmentId;
     if(!enrollmentId){if(kind==='entry')return;fail('invalid enrollment data: enrollment has no head of household');}
     const snapshot=await readTarget({clientId:input.headClientId,enrollmentId},{partial:!record?.attached&&(kind==='entry'||kind==='addition')});
@@ -1129,14 +1189,18 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      if(exits?.length!==1||exits[0].projectExitDate!==null&&!Number.isFinite(restDate(exits[0].projectExitDate)))fail('authoritative head of household exit dates required');
      return {clientId:member.clientId,start:restDate(catalog[member.clientId]?.entryDate??context.entryDate),end:exits[0].projectExitDate===null?Infinity:restDate(exits[0].projectExitDate)};
     });
-    if(projected&&kind==='exit')for(const member of intervals)if(ids.includes(member.clientId))member.end=restDate(input.exitDate);
-    if(projected&&kind==='addition')for(const clientId of ids)if(!intervals.some(m=>m.clientId===clientId))intervals.push({clientId,start:restDate(input.entryDate),end:Infinity});
-    const head=intervals.find(m=>m.clientId===input.headClientId);
-    if(intervals.some(m=>m.start<head.start||m.end>head.end))fail('invalid enrollment data: member enrollment would exist without an enrolled head of household; the original head must remain enrolled through every member exit; reconcile the data or exit all members and create a fresh enrollment');
+    const assertCoverage=()=>{
+     const head=intervals.find(m=>m.clientId===input.headClientId);
+     if(intervals.some(m=>m.start<head.start||m.end>head.end))fail('invalid enrollment data: member enrollment would exist without an enrolled head of household; the original head must remain enrolled through every member exit; reconcile the data or exit all members and create a fresh enrollment');
+    };
+    assertCoverage();
+    if(!checkProjection)return;
+    if(kind==='exit')for(const member of intervals)if(ids.includes(member.clientId))member.end=restDate(input.exitDate);
+    if(kind==='addition')for(const clientId of ids)if(!intervals.some(m=>m.clientId===clientId))intervals.push({clientId,start:restDate(input.entryDate),end:Infinity});
+    if(kind==='exit'||kind==='addition')assertCoverage();
    };
-   await validateHeadCoverage();
    await validateHeadCoverage(true);
-   const toMember=m=>['entry','addition'].includes(kind)?{key:memberKey(input.key,m.clientId),clientId:m.clientId,providerId:context.providerId,type:context.type,entryDate:context.entryDate,assessment:m.assessment}:{key:memberKey(input.key,m.clientId),enrollmentKey:memberKey(catalog[m.clientId].entryKey,m.clientId),clientId:m.clientId,...(kind==='exit'?{exitDate:input.exitDate}:{reviewDate:input.reviewDate}),assessment:m.assessment};
+   const toMember=m=>['entry','addition'].includes(kind)?{key:memberKey(input.key,m.clientId),clientId:m.clientId,providerId:context.providerId,type:context.type,entryDate:context.entryDate,assessment:m.assessment}:{key:memberKey(input.key,m.clientId),enrollmentKey:memberKey(catalog[m.clientId].entryKey,m.clientId),clientId:m.clientId,...(kind==='exit'?{exitDate:input.exitDate}:{reviewDate:input.reviewDate,...(amending?{amendReview:m.amendReview}:{})}),assessment:m.assessment};
    // Validate every member before any record mutation. The same client locks cover
    // preflight and execution, including overlaps with the single-client workflow.
    const memberForms={...record?.memberForms};
@@ -1145,7 +1209,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    const entryRoles=new Set();
    const preflight=[];
    for(const member of input.members){
-    preflight.push(await run(kind==='addition'?'entry':kind,toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,preflight:true,captureForms:forms=>{memberForms[member.clientId]=forms;},checkConcurrent:!record?.attachmentAttempted,recordEntryRole:()=>entryRoles.add(member.clientId),...memberEvidence(member.clientId),...(kind==='addition'?{pinSchema:true}:{})}));
+    preflight.push(await run(kind==='addition'?'entry':kind,toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,preflight:true,reviewClients:ids,captureForms:forms=>{memberForms[member.clientId]=forms;},checkConcurrent:!record?.attachmentAttempted,recordEntryRole:()=>entryRoles.add(member.clientId),...memberEvidence(member.clientId),...(kind==='addition'?{pinSchema:true}:{})}));
    }
    const memberDobHistory=Object.fromEntries(input.members.flatMap((member,i)=>preflight[i].historicalDobAt?[[member.clientId,preflight[i].historicalDobAt]]:[]));
    const memberDobFrom=Object.fromEntries(input.members.flatMap((member,i)=>preflight[i].historicalDobFrom?[[member.clientId,preflight[i].historicalDobFrom]]:[]));
@@ -1172,7 +1236,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    };
    const findMember=clientId=>async({knownId,writeAttempted:memberWriteAttempted=false})=>{
     const expected=record.members[clientId]?.enrollmentId??catalog[clientId]?.enrollmentId??knownId;
-    if(expected){if(knownId&&knownId!==expected)fail('household enrollment identity changed');await readTarget({clientId,enrollmentId:expected},{partial:kind==='entry'&&clientId===input.headClientId&&!record.attached});return {found:true,value:expected};}
+    if(expected){if(knownId&&knownId!==expected)fail('household enrollment identity changed');const snapshot=await readTarget({clientId,enrollmentId:expected},{partial:kind==='entry'&&clientId===input.headClientId&&!record.attached});return {found:true,value:expected,snapshot};}
     if(clientId!==input.headClientId)fail('member enrollment has not been attached');
     const found=(await enrollments(api,clientId,{enrollmentSession,writeAttempted:memberWriteAttempted||await writeAttempted()})).filter(e=>e.enrollmentProvider===context.providerId&&e.type===context.type&&e.isActive&&e.projectExitDate==null&&restDate(e.projectStartDate)===restDate(context.entryDate));
     if(found.length>1)fail('duplicate matching enrollments');
@@ -1337,35 +1401,49 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     if(existingReviews.some(Boolean)&&existingReviews.some(r=>!r))fail('partial household review requires reconciliation');
     if(existingReviews[0]&&new Set(existingReviews.map(r=>r.reviewId)).size!==ids.length)fail('duplicate household review IDs');
     const target={clientId:ids[0],enrollmentId:catalog[ids[0]].enrollmentId};
-    operation.attempted=true;const review=await helpers.createInterimUpdate({...target,clientIds:ids,reviewDate:input.reviewDate});validateSnapshot(review.snapshot,target);
+    if(amending){
+     if(existingReviews.some((r,i)=>!r||r.reviewId!==input.members[i].amendReview.reviewId))fail('existing household review changed',{code:'INTERIM_TARGET_CHANGED'});
+    }else{
+     operation.attempted=true;const review=await helpers.createInterimUpdate({...target,clientIds:ids,reviewDate:input.reviewDate});validateSnapshot(review.snapshot,target);
+    }
     const readReview=async target=>{
      const snapshot=await readTarget(target),reviews=snapshot.reviews.filter(r=>r.type==='Update'&&restDate(r.reviewDate)===restDate(input.reviewDate));
      if(reviews.length!==1||!positive(reviews[0].reviewId)||canonical([...reviews[0].clientIds].sort((a,b)=>a-b))!==canonical(ids))fail('household review membership mismatch');
+     if(amending&&reviews[0].reviewId!==input.members.find(m=>m.clientId===target.clientId).amendReview.reviewId)fail('existing household review changed',{code:'INTERIM_TARGET_CHANGED'});
      const known=record.members[target.clientId]?.reviewId;if(known&&known!==reviews[0].reviewId)fail('household review identity changed');
      return {snapshot};
     };
     // Pin every member's distinct review ID before writing any member's answers.
     for(const clientId of ids){const enrollmentId=catalog[clientId].enrollmentId,{snapshot}=await readReview({clientId,enrollmentId});record.members[clientId]??={clientId,enrollmentId};record.members[clientId].reviewId=snapshot.reviews.find(r=>r.type==='Update'&&restDate(r.reviewDate)===restDate(input.reviewDate)).reviewId;await persist();}
     if(new Set(ids.map(id=>record.members[id].reviewId)).size!==ids.length)fail('duplicate household review IDs');
-    for(const member of input.members){record.members[member.clientId]=await run('interim',toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,...memberEvidence(member.clientId),findEnrollment:findMember(member.clientId),readReview});await persist();}
+    for(const member of input.members){record.members[member.clientId]=await run('interim',toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,...memberEvidence(member.clientId),reviewClients:ids,findEnrollment:findMember(member.clientId),readReview});await persist();}
    }else if(kind==='exit'){
     const target={clientId:ids[0],enrollmentId:catalog[ids[0]].enrollmentId};
     const normalizeLabel=value=>typeof value==='string'?value.replace(/\s*\(HUD\)\s*$/,'').trim():value;
-    const inspect=async()=>{
-     const exits=[];
-     for(const clientId of ids){
-      const enrollmentId=catalog[clientId].enrollmentId,snapshot=await readTarget({clientId,enrollmentId});
-      if(!Array.isArray(snapshot.reviews)||snapshot.reviews.some(r=>!Number.isFinite(restDate(r.reviewDate))||restDate(r.reviewDate)>restDate(input.exitDate)))fail('exit precedes an existing review');
-      if(!Array.isArray(snapshot.exits))fail('authoritative exit read required');
+    const exitFor=(snapshot,clientId)=>{
+      const enrollmentId=catalog[clientId].enrollmentId;
       const matches=snapshot.exits.filter(e=>e.clientId===clientId&&e.enrollmentId===enrollmentId);if(matches.length!==1)fail('exit identity missing');
       const exit=matches[0];
       if(exit.projectExitDate!==null){
        if(restDate(exit.projectExitDate)!==restDate(input.exitDate)||normalizeLabel(exit.destination)!==normalizeLabel(input.destination)||normalizeLabel(exit.reasonForLeaving)!==normalizeLabel(input.reasonForLeaving)||exit.exitSubgroupId===null||exit.exitSubgroupId===undefined)fail('existing exit conflicts with requested exit');
-       if(typeof exitUi.readExitDetails==='function'&&canonical(await exitUi.readExitDetails({clientId,enrollmentId}))!==canonical(details))fail('stored exit details conflict with requested exit');
        if(!Array.isArray(exit.clientIds)||!Array.isArray(exit.enrollmentIds)||canonical([...exit.clientIds].sort((a,b)=>a-b))!==canonical(ids)||canonical([...exit.enrollmentIds].sort((a,b)=>a-b))!==canonical(ids.map(id=>catalog[id].enrollmentId).sort((a,b)=>a-b)))fail('exit subgroup membership mismatch');
        if(record.exitSubgroupId!==undefined&&record.exitSubgroupId!==exit.exitSubgroupId)fail('exit subgroup identity changed');
       }else if([exit.destination,exit.reasonForLeaving,exit.exitSubgroupId].some(v=>v!==null))fail('incomplete existing exit metadata');
-      exits.push(exit);
+      return exit;
+    };
+    const inspectMember=async(clientId,snapshot)=>{
+      const enrollmentId=catalog[clientId].enrollmentId;
+      if(!Array.isArray(snapshot.reviews)||snapshot.reviews.some(r=>!Number.isFinite(restDate(r.reviewDate))||restDate(r.reviewDate)>restDate(input.exitDate)))fail('exit precedes an existing review');
+      if(!Array.isArray(snapshot.exits))fail('authoritative exit read required');
+      const exit=exitFor(snapshot,clientId);
+      if(exit.projectExitDate!==null&&typeof exitUi.readExitDetails==='function'&&canonical(await exitUi.readExitDetails({clientId,enrollmentId}))!==canonical(details))fail('stored exit details conflict with requested exit');
+      return exit;
+    };
+    const inspect=async()=>{
+     const exits=[];
+     for(const clientId of ids){
+      const snapshot=await readTarget({clientId,enrollmentId:catalog[clientId].enrollmentId});
+      exits.push(await inspectMember(clientId,snapshot));
      }
      const saved=exits.filter(e=>e.projectExitDate!==null);
      if(saved.length&&new Set(saved.map(e=>e.exitSubgroupId)).size!==1)fail('household exits are not linked');
@@ -1383,10 +1461,22 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     }
     await validateHeadCoverage();await preserve();
     record.exitStep='verified';record.exitSubgroupId=observed.exits[0].exitSubgroupId;await persist();
-    const readExit=async target=>{
-     const result=await inspect();if(!result.found)fail('verified exit missing');return result.exits.find(e=>e.clientId===target.clientId&&e.enrollmentId===target.enrollmentId);
+    const readExit=async(target,snapshot)=>{
+     // findMember just validated this member's live enrollment and roster. Check
+     // every linked exit in that response, then open only this member's details.
+     if(!snapshot||snapshot.clientId!==target.clientId||snapshot.enrollmentId!==target.enrollmentId||!Array.isArray(snapshot.exits))fail('authoritative exit read required');
+     if(snapshot.exits.length===1&&ids.length>1){
+      // Some readers expose only the target exit. Keep full verification there.
+      const result=await inspect();if(!result.found)fail('verified exit missing');
+      return result.exits.find(e=>e.clientId===target.clientId&&e.enrollmentId===target.enrollmentId);
+     }
+     for(const id of ids)if(exitFor(snapshot,id).projectExitDate===null)fail('verified exit missing');
+     return inspectMember(target.clientId,snapshot);
     };
     for(const member of input.members){record.members[member.clientId]=await run('exit',toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,...memberEvidence(member.clientId),findEnrollment:findMember(member.clientId),readExit});await persist();}
+    // Catch changes to earlier members' reviews or UI-only details during later
+    // assessments. A mismatch blocks completion, never a second exit save.
+    if(ids.length>1&&!(await inspect()).found)fail('verified exit missing');
    }
    if(kind==='exit'||kind==='addition')await preserve();
    await validateHeadCoverage();

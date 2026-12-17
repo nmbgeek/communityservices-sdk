@@ -138,3 +138,11 @@ test('the enrollment session catalog supplies exact labels for the first contact
  assert.equal((await recorder.record(input)).outcome, 'verified');
  assert.equal(f.writes.length, 1);
 });
+
+test('standard contact captures one post-preparation baseline and independently verifies the row',async()=>{
+ const f=fixture(),get=f.api.assessments.get,events=[];
+ f.api.assessments.get=async req=>{events.push(f.writes.length);return get(req);};
+ const recorder=f.recorder({standardWrites:true});
+ await recorder.record(input);assert.deepEqual(events,[0,0,1]);
+ await recorder.record(input);assert.deepEqual(events,[0,0,1,1]);assert.equal(f.writes.length,1);
+});

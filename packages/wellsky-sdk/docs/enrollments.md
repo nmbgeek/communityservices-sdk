@@ -178,6 +178,12 @@ Older standalone journals sometimes retain only an attempted marker. When the ap
 
 An Entry journal using the legacy mobile `rows` stage can also retry once after its own recorded HTTP 401. Each target parent must have an empty row list in the generic assessment, the mobile projection and a final generic read. Evidence of a previously populated parent prevents resubmission. This path uses the endpoint recorded for that operation and can restrict row visibility to the writing provider. New workflows continue to record responses through standard assessments.
 
+### Amend a verified Interim Review
+
+Use a **new key** for each approved change. Keep the original enrollment key, review instant, selected clients and store. Pass `amendReview` to `createInterim` or on every selected member of `createHouseholdInterim`. Supply that person's verified `enrollmentId`, `reviewId` and `previousAnswers` for answers being replaced. The SDK checks the journal and the open enrollment through the enrollment reader. It skips review creation entirely. A differing scalar already at the review instant must match its supplied previous value. The standard assessment endpoint writes the change and the workflow checks the result. Protected fields retain their existing safeguards.
+
+Retry an interrupted amendment with the **same** amendment key and plan. A changed target or unexpected baseline requires review. The checks cannot prevent another writer from racing the save. See the [household example](../examples/household-enrollment-workflow.mts).
+
 ### Replan an unsubmitted standalone Interim Review
 
 Pass `{recoverUnsubmitted: true}` as the second argument to `createInterim` when updating the assessment plan for a pending standalone review without a pinned form snapshot. Keep its enrollment, review date, key and store. The SDK checks that the assessment and GWT journals contain no submission attempts and that the enrollment still has exactly one member and no reviews. New journals retain the enrollment key and review timestamp. A legacy journal can establish the same review day using the existing `<source>:enrollment` and `<source>:interim:YYYY-MM-DD` keys.
@@ -206,6 +212,8 @@ const corrected = await workflow.correctEntry({
 ```
 
 `answers` uses the ordinary answer and option selectors. `clear` explicitly removes a recorded value; an omitted field stays unchanged. Yes/no fields cannot appear in `clear`: the SDK throws `UNSUPPORTED_YES_NO_CLEAR`, with the affected `fields`, before any correction write or new journal record. Use `{value: false}` to answer `No`; it does not mean blank. No alternative yes/no blanking route has been verified. Do not use `notApplicable` to clear an old answer. Every row key must identify an existing row returned by the original entry operation or explicitly bound with `registerEntryRows`. The row key identifies the same logical row across later corrections.
+
+A historical row outside the patch may contain a retired lookup with a unique field name and question ID. Its stored answer must be explicitly blank, including any returned label or code. The original and replacement rows of a row correction require known fields. If choices change on an untouched subassessment, the SDK checks the journaled definition against the current form layout, scalar choices, and choices on edited subassessments. Revisioned forms must agree on the configured revision. Uncached forms must identify the same assessments at the original Entry instant.
 
 Scalars use the standard assessment endpoint, which supports same-date updates. The batch includes every mandatory scalar, preserving its current value unless the patch explicitly answers or clears it. Missing mandatory values require an explicit answer, or an explicit clear for a supported non-yes/no type; lookup values require verified write labels. Readback checks one second after the original instant so stored yes/no values are visible.
 
@@ -510,7 +518,9 @@ Use `createExitDeletion` with `createExitDeletionUi` from `@choiceapps/community
 
 A verified confirmation returns `deleted`. If a fresh read verifies an uncertain confirmation, the helper returns `reconciled`. A replay of a verified operation returns `already-deleted` after a fresh read. A date-only confirmation can also encounter an already open target. After validating the complete subgroups, it returns `already-open` with an empty list. An exact timestamp confirmation on an already open target raises `exit-date-changed`.
 
-If the operation fails after confirmation may have started, retry with the same input and journal. The helper records the attempt before clicking **Yes** and checks fresh enrollment state on retry. An unresolved attempt blocks another confirmation for overlapping enrollments. A legacy receipt that recorded only the target can reconcile a date-only confirmation of the same target and linked enrollments. The helper verifies the recorded outcome, then pins the newly confirmed day for future calls. `ExitDeletionError` reports a workflow conflict through its `reason` property.
+If the operation fails after confirmation may have started, retry with the same input and journal. The helper records the attempt before clicking **Yes** and checks fresh enrollment state on retry. An unresolved attempt blocks a new deletion for overlapping enrollments. A legacy receipt that recorded only the target can reconcile a date-only confirmation of the same target and linked enrollments. The helper verifies the recorded outcome, then pins the newly confirmed day for future calls. `ExitDeletionError` reports a workflow conflict through its `reason` property.
+
+On sites where one confirmation reopens only the selected member, set `confirmLinkedMembers: true` on `createExitDeletion` and supply both the confirmed date and the complete set of linked enrollment IDs. Before each click the helper journals the expected one-member change. It reads back the full roster, remaining exit details, and separate exits before selecting the next member. Resume with the same option, input, and journal. A missing intermediate receipt or an unexpected change raises `unresolved-delete`. The default permits one confirmation for the group.
 
 See the [reopen enrollment example](../examples/exit-deletion.mts) and [browser declarations](../browser/exit-deletion.d.mts).
 
@@ -558,3 +568,15 @@ See the [public-import example](../examples/enrollment-deletion.mts) and [declar
 A live sandbox check deleted one open, standalone Standard enrollment through the built-in UI port. The UI emitted exactly one `deleteEntryExit` request. Fresh counted GWT reads showed one fewer active enrollment, preserved the client's other enrollment, and the deleted record's trash icon was absent. Recreating the helper with the same journal and key returned `already-deleted` without another delete request. Preparation checks confirmed the actual popup uses `role="alertdialog"`, the title "Please Confirm", the numbered prompt, and Yes/No controls.
 
 This verifies the tested standalone Standard path. It does not establish live behavior for household-linked records, other Entry / Exit types, exited records, or shelter-linked deletion. Local regressions cover interrupted responses, failed reads, mismatched context, changed intent, persistent journals, and confirmation refusal.
+
+## Enrollment read boundaries
+
+Each discovery verifies the exact active, operational provider. A missing or malformed direct lookup stops discovery. Within that discovery, phases using the same assessment code share the same dated definition. Preflight checks at the same client, form and instant share one answer read. Household coverage validates both the current intervals and the proposed change against one snapshot. The native membership check remains separate.
+
+For a new standard contact the recorder captures the existing rows after preparing answers and before journaling the write. Verification, recovery and later attempts always read again.
+
+## Household exit verification and discovery
+
+A household exit verifies each selected member before and after the shared exit save. Before each member assessment the SDK checks the live linked exits, that member’s reviews and their individual exit details. A target-only reader falls back to checking the entire household. The SDK checks every selected member again before completing a multi-person exit. A changed exit or an uncertain save blocks replay.
+
+When discovery requires a live picklist refresh in the same validation phase, the SDK keeps the just-validated client and program and fetches the current catalog. Separate phases, drift recovery and retries run their own checks.

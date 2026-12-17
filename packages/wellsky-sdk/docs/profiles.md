@@ -6,6 +6,10 @@ These helpers require a REST client and dedicated authenticated page for the sam
 
 ## Client Record fields and Sex
 
+A Sex save can strip the five X placeholders from an existing last-four SSN. Pass the original nine-character value in `restorePartialSsnAfterSex` to allow a single repair. Both live views must show exactly the remaining four digits and the requested Sex. The original pattern must reproduce both journal hashes. The helper rechecks both views and protected fields before dispatch and verifies the result without repeating the Sex save.
+
+For an already failed save that stripped six trailing Xs from a three-digit prefix, an operator may explicitly approve clearing those digits. After checking the original receipt, pass the exact earlier pattern in `clearStrippedPartialAfterSex.approvedOriginal` on the same request. Never enable this as a default. The original hashes are retained, the quality label stays unchanged, and an uncertain write requires readback. Keep these options out of logs.
+
 The tenant-configured `createClientProfile` helper updates Client Profile > Client Record. REST saves names, suffix, alias, SSN, name/SSN data quality and veteran status. The separate Sex field is saved through a fresh Client Record UI form, using the application's current GWT serializer. REST legacy `svpprofgender` does not update this Sex field.
 
 ```ts
@@ -29,9 +33,11 @@ REST changes require a timezone-qualified `dateEffective`; Sex uses the current 
 
 On sc211, pressing Save validates the existing Name and Alias together, even for a Sex-only edit. With the synthetic alias `Alex (AJ) Example` the dialog stayed open and displayed “enter valid characters for the name and alias” before sending a write request. Changing the alias to `Alex AJ Example` allowed the intercepted request to proceed. This observation covers literal parentheses on that tenant.
 
-Use `profile.update(input, {normalizeAliasParentheses: true})` when the application authorizes removing literal parentheses from an existing alias during a required save. `normalizeProfileAlias(alias)` returns the exact spelling used, preserving other punctuation and whitespace. An explicit alias edit takes precedence. If the requested fields already match, the original alias stays intact. For a Sex-only change the browser saves the corrected alias and Sex together, then verifies both. A pending corrective save is reconciled from fresh REST and UI reads.
+Use `profile.update(input, {normalizeAliasParentheses: true})` only when the application authorizes normalizing an inherited alias during a required save. This option now applies a broader rule than parentheses removal. Inspect `normalizeProfileAlias(alias)` for the exact spelling. It removes combining marks and apostrophes, preserves ASCII letters, digits and hyphens, and replaces runs of other characters between words with a hyphen. An alias without supported characters becomes empty. This rule does not apply to client names. An explicit alias edit takes precedence. If the requested fields already match, the original alias stays intact. For a Sex-only change the browser saves the corrected alias and Sex together, then verifies both. A pending corrective save is reconciled from fresh REST and UI reads.
 
 To recover a failed name update containing curly apostrophes, pass the original key, client ID and effective instant with the straight-apostrophe spelling in `changes`. Set `correctNameApostrophes.originalChanges` in the second argument to the originally attempted name fields. Include the first HTTP status when available. If the corrected spelling is already present, the SDK verifies it read-only. A corrective PUT also requires `approvedBefore` with the staff-confirmed previous values of every changed name field. The SDK checks the original intent, protected fields and agreement across repeated REST and UI reads. It archives the earlier attempt under the same key. `validProfileNameCorrection(entry)` validates those correction links in a stored journal entry.
+
+For a dispatched, unconfirmed Sex-only save, `verifySexAfterApostropheRemoval: {reviewedFirstName}` allows readback after someone removed one curly apostrophe from First Name. Pass the reviewed spelling with a straight apostrophe on the original keyed update. Two matching REST and UI reads must confirm Sex, the original spelling by hash, and all other fields. The helper retains the original hashes and records the verification in the journal. Any subsequent name update needs its own authorization and key.
 
 ### Diagnose a stopped profile update
 
@@ -124,3 +130,13 @@ const dobQualityFields = {
 Use the declined code and matching explanation when that is the client's response. `notApplicable` is the workflow's explanation for skipping a field; it neither writes a date nor clears an existing one. Do not combine it with a DOB answer or DOB carry-forward. At interim or exit, carry forward an existing quality answer if appropriate, while continuing to explain the absent date. Other assessment fields still require their own explicit coverage and head-of-household guards still apply.
 
 The DOB reader returns `dateOfBirth: null` for a genuinely absent date. In sandbox, both quality-only choices let complete-enrollment reads succeed in V2 and V3 without a DOB. See the [controlled vendor report](vendor-issues/enrollment-complete-target-error.md). A failed complete read must never trigger a replacement enrollment or a fabricated date.
+
+### Preserve an intervening alias edit
+
+For a pending Sex save, pass `preserveChangedAlias: true` to verify the original request when only the inherited alias changed. Both live views must agree twice and the journal must have comparison tags for every other protected field. A matching Sex is verified without a write. Set `aliasValidationRejected: true` only with a recorded name or alias validation rejection for this exact request. That permits one UI save for a still-blank Sex. This recovery never edits the alias or sends a REST update. A timeout alone cannot authorize another save.
+
+## Planning an immediate label update
+
+Optionally pass `{key, scope}` to `profile.read(clientId, {key, scope})` and use the same helper, update key and opaque object as `planningScope` in the update options. The helper can reuse its own form inspection for a new label change within five seconds. Use a new object for each operation.
+
+A fresh REST read checks identity, protected fields and agreement with the form before writing. A Sex save must verify the original selection in the live editor. Custom UI implementations must honor `requireUnchangedSex` when opting into this workflow. Retries, changed targets, expired plans, alias repairs and other updates use the normal inspection. Post-write verification stays independent.

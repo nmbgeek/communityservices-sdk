@@ -104,3 +104,8 @@ export async function recordServiceBatch(recorder:ServiceRecorder, rows:ServiceR
 export function profileWithDiagnostics(api:WellSkyClient, store:UiMutationStore, ui:ClientProfileUi, report:(event:ProfileWriteDiagnostic)=>void) {
  return createClientProfile({api,store,ui,onDiagnostic:report});
 }
+
+/** Only pass a rejection confirmed for this exact operation. A lost response is insufficient. */
+export function verifyProfileAfterAliasEdit(profile:ReturnType<typeof createClientProfile>,request:Parameters<typeof profile.update>[0],aliasValidationRejected:boolean) {
+ return profile.update(request,{preserveChangedAlias:true,aliasValidationRejected});
+}

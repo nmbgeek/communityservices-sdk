@@ -703,6 +703,96 @@ test('HTTP 200 with unchanged mobile Entry rows remains uncertain on replay with
  assert.deepEqual(f.appends,[]);
 });
 
+test('a correction permits catalog drift only on untouched subassessments with verified original metadata',async()=>{
+ const f=exitFixture();
+ await f.workflow().createEnrollment(entryInput());
+ const input={key:'correction',enrollmentKey:'entry-1',clientId:1,answers:{TOTAL:{value:12}}};
+ const lookup=f.metadata.find(q=>q.fieldName==='ROWS').children[0];
+ lookup.options.push(option(99,'UNUSED'));
+ const before=structuredClone(f.counts);
+ await assert.rejects(f.workflow().correctEntry({...input,subassessments:[{key:'a',parentField:'ROWS',answers:{AMOUNT:{value:2}}}]}),{code:'PROGRAM_ASSESSMENT_CONFIGURATION_CHANGED'});
+ const old=lookup.picklistId;
+ lookup.picklistId=42;
+ await assert.rejects(f.workflow().correctEntry(input),{code:'PROGRAM_ASSESSMENT_CONFIGURATION_CHANGED'});
+ lookup.picklistId=old;
+ assert.deepEqual(f.counts,before);
+ assert.equal((await f.workflow().correctEntry(input)).outcome,'verified');
+ lookup.options.push(option(100,'ANOTHER'));
+ const after=structuredClone(f.counts);
+ assert.equal((await f.workflow().correctEntry(input)).outcome,'already-present');
+ assert.deepEqual(f.counts,after);
+});
+
+test('correction tolerates only empty retired lookups on untouched historical rows',async()=>{
+ const f=exitFixture();await f.workflow().createEnrollment(entryInput());
+ const cell={question_id:99,virt_field_name:'RETIRED',question_type:'lookup',answer_value:null};
+ f.rows[0].sub_assessment_list.push(cell);
+ const input={key:'correction',enrollmentKey:'entry-1',clientId:1,answers:{TOTAL:{value:12}}};
+ const before=structuredClone(f.counts);
+ for(const extra of [{answer_value:'1'},{answer_value_text:'old'},{answer_value_code:'old'},{question_id:4},{question_id:1},{virt_field_name:'TOTAL'},
+  {virt_field_name:' '},{virt_field_name:42},{answer_value:undefined}]){
+  f.rows[0].sub_assessment_list.splice(-1,1,{...cell,...extra});
+  await assert.rejects(f.workflow().correctEntry(input),/correction row metadata incomplete/);
+ }
+ for(const duplicate of [{...cell,virt_field_name:'ANOTHER'},{...cell,question_id:100}]){
+  f.rows[0].sub_assessment_list.splice(-1,1,cell,duplicate);
+  await assert.rejects(f.workflow().correctEntry(input),/correction row metadata incomplete/);
+  f.rows[0].sub_assessment_list.pop();
+ }
+ f.rows[0].sub_assessment_list.splice(-1,1,cell);
+ await assert.rejects(f.workflow().correctEntry({...input,subassessments:[{key:'a',parentField:'ROWS',answers:{AMOUNT:{value:2}}}]}),/correction row metadata incomplete/);
+ assert.deepEqual(f.counts,before);
+ assert.equal((await f.workflow().correctEntry(input)).outcome,'verified');
+ const after=structuredClone(f.counts);
+ assert.equal((await f.workflow().correctEntry(input)).outcome,'already-present');
+ assert.deepEqual(f.counts,after);
+});
+
+test('catalog drift requires trustworthy definitions at the original Entry date',async()=>{
+ const f=exitFixture();await f.workflow().createEnrollment(entryInput());
+ const entry=[...f.journal.values()].flat().find(r=>r.key==='entry-1');
+ const saved=entry.catalogSnapshot;
+ f.metadata.find(q=>q.fieldName==='ROWS').children[0].options.push(option(99,'UNUSED'));
+ const input={key:'correction',enrollmentKey:'entry-1',clientId:1,answers:{TOTAL:{value:12}}};
+ const before=structuredClone(f.counts);
+ for(const change of [
+  s=>{s.entry.definition.tenant='another-tenant';},s=>{s.entry.definition.assessmentCode='OTHER';},
+  s=>{s.formRevision='another-revision';},s=>{delete s.interim.definition.effectiveDate;},
+  s=>{s.entry.definition.questions[0].description='Changed in journal';},
+  ()=>{delete entry.catalogSnapshot;},
+ ]){
+  entry.catalogSnapshot=structuredClone(saved);change(entry.catalogSnapshot);
+  await assert.rejects(f.workflow().correctEntry(input),{code:'PROGRAM_ASSESSMENT_CONFIGURATION_CHANGED'});
+ }
+ assert.deepEqual(f.counts,before);
+});
+
+test('a blank retired lookup on an appended Entry row blocks deactivation and replay',async()=>{
+ const f=rowReplacementFixture(),created=await f.workflow().createEnrollment(f.entry);
+ const append=f.api.enrollments.updateEntryAssessment;
+ f.api.enrollments.updateEntryAssessment=async args=>{
+  await append(args);
+  f.rows.at(-1).sub_assessment_list.push({question_id:99,virt_field_name:'RETIRED',question_type:'lookup',answer_value:null});
+ };
+ for(let i=0;i<2;i++){
+  await assert.rejects(f.workflow().correctEntry(f.correction));
+  assert.ok(f.rows.some(row=>row.recordset_id===created.recordsetIds.a));
+  assert.equal(f.appends.length,1);
+  assert.deepEqual(f.deactivations,[]);
+ }
+});
+
+test('a neighboring historical row can expose a blank retired lookup during replacement',async()=>{
+ const f=rowReplacementFixture(),created=await f.workflow().createEnrollment(f.entry);
+ const neighbor=f.rows.find(row=>row.recordset_id===created.recordsetIds.b);
+ neighbor.sub_assessment_list.push({question_id:99,virt_field_name:'RETIRED',question_type:'lookup',answer_value:''});
+ const before=structuredClone(neighbor);
+ assert.equal((await f.workflow().correctEntry(f.correction)).outcome,'verified');
+ assert.equal((await f.workflow().correctEntry(f.correction)).outcome,'already-present');
+ assert.deepEqual(neighbor,before);
+ assert.deepEqual(f.deactivations,[created.recordsetIds.a]);
+});
+
 test('entry correction preflights unsupported row types and unknown row keys before scalar writes',async()=>{
  for(const patch of [{key:'missing',parentField:'ROWS',answers:{TYPE:{option:{code:'A'}}}},{key:'a',parentField:'wrong',answers:{TYPE:{option:{code:'A'}}}}]){
   const f=exitFixture();await f.workflow().createEnrollment(entryInput());const before=structuredClone(f.counts);
@@ -1975,4 +2065,75 @@ test('an enumerated provider field rejects a missing ID before the standard enro
  const worker=f.workflow({standardAssessmentWrites:true,writeLabel:(_q,o)=>o.name});
  await assert.rejects(worker.createEnrollment(input),e=>e.code==='PICKLIST_CHOICE_REQUIRED'&&e.fields.includes('OPTIONAL'));
  assert.equal(f.counts.enrollment,0);
+});
+
+test('amend only the verified interim, reconcile a lost answer response and reject conflicting baselines',async()=>{
+ const faults={},f=exitFixture(faults);
+ await f.workflow().createEnrollment(entryInput());
+ const workflow=f.workflow({standardAssessmentWrites:true,writeLabel:(_q,o)=>o.name});
+ const first={key:'first',enrollmentKey:'entry-1',clientId:1,reviewDate,assessment:exitInput().assessment};
+ await workflow.createInterim(first);
+ f.helpers.createInterimUpdate=async()=>assert.fail('must not create a second review');
+ const amendment={...first,key:'second',amendReview:{enrollmentId:50,reviewId:60,previousAnswers:first.assessment.answers},
+  assessment:{...first.assessment,answers:{TOTAL:{value:600}}}};
+ const before=structuredClone(f.counts);
+ await assert.rejects(workflow.createInterim({...amendment,amendReview:{...amendment.amendReview,previousAnswers:{TOTAL:{value:501}}}}),{code:'STANDARD_ASSESSMENT_ANSWER_CONFLICT'});
+ const original=f.reviews.pop();
+ await assert.rejects(workflow.createInterim(amendment),{code:'INTERIM_TARGET_CHANGED'});
+ f.reviews.push(original,original);
+ await assert.rejects(workflow.createInterim(amendment),{code:'INTERIM_TARGET_CHANGED'});
+ f.reviews.pop();
+ assert.deepEqual(f.counts,before);
+ faults.lostStandardResponse=true;
+ assert.equal((await workflow.createInterim(amendment)).reviewId,60);
+ assert.equal(f.history.at(-1).value,'600');
+ const writes=f.history.length;
+ assert.equal((await workflow.createInterim(amendment)).reviewId,60);
+ assert.equal((await workflow.createInterim(amendment)).outcome,'already-present');
+ assert.equal(f.history.length,writes);
+ assert.equal(f.counts.review,1);
+});
+
+test('exact program lookup validates every result without listing programs',async()=>{
+ const f=fixture(),program=(await f.api.providers.list()).values[0];let calls=0;
+ f.api.providers.list=async()=>assert.fail('catalog scan');
+ f.api.providers.get=async({path})=>{assert.deepEqual(path,{providerId:2});calls++;return program;};
+ const wf=f.workflow();await wf.createEnrollment(entryInput());assert.ok(calls>0);
+ const before={...f.counts};
+ for(const invalid of [null,[],[program,program],{count:2,values:[program]},{...program,providerId:3},{...program,active:false},{...program,operational:false},{...program,hudCompliant:null}]){
+  f.api.providers.get=async()=>invalid;
+  await assert.rejects(wf.createEnrollment(entryInput()),/active operational program required|program catalog/);
+  assert.deepEqual(f.counts,before);
+ }
+});
+
+test('identical phase definitions are fetched once per discovery only',async()=>{
+ const f=fixture(),defaults=f.discovery.getProviderAssessments,definition=f.api.assessments.getDefinition;
+ let discoveries=0,reads=0;
+ f.discovery.getProviderAssessments=async input=>{discoveries++;const result=await defaults(input);result.defaults[1].assessment=result.defaults[0].assessment;return result;};
+ f.api.assessments.getDefinition=async input=>{reads++;return definition(input);};
+ const wf=f.workflow();await wf.createEnrollment(entryInput());await wf.createEnrollment(entryInput());
+ assert.ok(discoveries>=2);assert.equal(reads,discoveries);
+});
+
+test('catalog-only refresh reads the active client and provider once per preflight',async()=>{
+ const f=cachedWorkflowFixture(),wf=f.worker(),request=f.input();
+ const original=await wf.discover(f.context),get=f.api.clients.get,list=f.api.providers.list;
+ let clients=0,providers=0;
+ f.api.clients.get=async args=>{clients++;return get(args);};
+ f.api.providers.list=async args=>{providers++;return list(args);};
+ request.assessment={schemaRevision:original.schemaRevision,answers:{CHOICE:{option:{code:'YES'}}},notApplicable:{ROWS:'Uncollected'}};
+ const read=f.api.assessments.get;
+ // The enrollment itself populated the lookup at exactly the requested instant.
+ f.api.assessments.get=async args=>{
+  const rows=await read(args);
+  if(f.entries.length)Object.assign(rows[0],{answer_value:'10',date_effective:entryDate});
+  return rows;
+ };
+ const before=f.calls.mobile;
+ await wf.createEnrollment(request);
+ assert.equal(clients,1);assert.equal(providers,1);assert.ok(f.calls.mobile>before);
+ f.api.clients.get=async()=>({clientId:1,isActive:false});
+ await assert.rejects(wf.createEnrollment(request),/active client required/);
+ assert.equal(f.counts.enrollment,1);
 });

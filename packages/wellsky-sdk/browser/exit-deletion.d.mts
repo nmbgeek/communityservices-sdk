@@ -40,7 +40,12 @@ export class ExitDeletionError extends Error {
   constructor(reason: string);
 }
 export function createExitDeletionUi(options: {page: Page}): ExitDeletionUi;
-export function createExitDeletion(options: {ui: ExitDeletionUi; store: UiMutationStore}): {
+export function createExitDeletion(options: {
+  ui: ExitDeletionUi;
+  store: UiMutationStore;
+  /** With both expectedExitDate and expectedEnrollmentIds, allow a confirmation for each member after verifying the preceding change. Defaults to false. */
+  confirmLinkedMembers?: boolean;
+}): {
   previewExit(target: ExitDeletionTarget, options?: {calendarDate?: boolean}): Promise<ExitDeletionPreview>;
   deleteExit(input: ExitDeletionInput): Promise<ExitDeletionResult>;
 };

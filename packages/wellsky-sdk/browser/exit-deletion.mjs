@@ -127,8 +127,20 @@ function reopened(exit) {
   };
 }
 
+// Pin the remaining subgroup, including its original exit details, plus all
+// unrelated rows. A full subgroup removal still matches the original receipt.
+function afterOne(state, selected) {
+  const exits = state.exits.map(exit => {
+    if (exit.enrollmentId === selected.enrollmentId) return reopened(exit);
+    if (!selected.enrollmentIds.includes(exit.enrollmentId)) return exit;
+    return {...exit, clientIds: exit.clientIds.filter(id => id !== selected.clientId),
+      enrollmentIds: exit.enrollmentIds.filter(id => id !== selected.enrollmentId)};
+  });
+  return hash([state.context, exits]);
+}
+
 /** Remove exit data for one exit subgroup and verify that its enrollments remain active. */
-export function createExitDeletion({ui, store}) {
+export function createExitDeletion({ui, store, confirmLinkedMembers = false}) {
   const connection = resolveUiConnection(ui?.connection);
   if (!['withLock', 'readEnrollment', 'confirmDelete'].every(key => typeof ui?.[key] === 'function') ||
       !['withLock', 'read', 'write'].every(key => typeof store?.[key] === 'function')) fail('ui-and-store-required');
@@ -146,6 +158,8 @@ export function createExitDeletion({ui, store}) {
     const intent = [input.clientId, input.enrollmentId, input.providerId];
     const legacyIntentHash = hash(intent);
     const dayOnly = input.expectedExitDate?.length === 10;
+    const followMembers = confirmLinkedMembers === true && input.expectedExitDate !== undefined &&
+      input.expectedEnrollmentIds?.length > 1;
     if (input.expectedExitDate !== undefined || input.expectedEnrollmentIds !== undefined) {
       intent.push(input.expectedExitDate, input.expectedEnrollmentIds);
     }
@@ -157,6 +171,7 @@ export function createExitDeletion({ui, store}) {
       if (!Array.isArray(entries) || entries.some(entry => !entry || entry.version !== 1 ||
           !['attempted', 'verified'].includes(entry.stage) ||
           !['keyHash', 'intentHash', 'expected'].every(key => /^[a-f0-9]{64}$/.test(entry[key])) ||
+          (entry.nextState !== undefined && !/^[a-f0-9]{64}$/.test(entry.nextState)) ||
           (entry.confirmedDayHash !== undefined && !/^[a-f0-9]{64}$/.test(entry.confirmedDayHash)) ||
           !Array.isArray(entry.enrollmentIds) || !entry.enrollmentIds.length || entry.enrollmentIds.some(id => !positive(id))) ||
           new Set(entries.map(entry => entry.keyHash)).size !== entries.length) fail('invalid-journal');
@@ -181,7 +196,35 @@ export function createExitDeletion({ui, store}) {
           reopenedEnrollmentIds: [...entry.enrollmentIds], outcome};
       };
       const state = await read(target);
-      if (entry) return verify(state, entry.stage === 'verified' ? 'already-deleted' : 'reconciled');
+      // Some sites remove just the selected member. Only continue from a
+      // journaled, exact one-person transition. Never repeat a confirmation.
+      const digest = current => hash([current.context, current.exits]);
+      const continueGroup = async (current, outcome) => {
+        while (followMembers && entry.stage === 'attempted' && entry.nextState &&
+               digest(current) !== entry.expected && digest(current) === entry.nextState) {
+          const remaining = current.exits.filter(e => entry.enrollmentIds.includes(e.enrollmentId) && e.projectExitDate !== null);
+          if (!remaining.length || current.target.projectExitDate !== null) fail('unresolved-delete');
+          const {clientId, enrollmentId} = remaining[0];
+          const member = {clientId, enrollmentId, providerId};
+          const fresh = await read(member);
+          if (hash(fresh.exits) !== hash(current.exits) ||
+              hash(fresh.context.slice(1)) !== hash(current.context.slice(1))) fail('unresolved-delete');
+          const preview = describeExit(fresh, dayOnly);
+          if (preview.exitDate !== input.expectedExitDate ||
+              hash(preview.linkedEnrollmentIds) !== hash(remaining.map(e => e.enrollmentId))) fail('unresolved-delete');
+          let dispatched = false;
+          await ui.confirmDelete({...input, ...member, expectedEnrollmentIds: preview.linkedEnrollmentIds}, async () => {
+            if (dispatched) fail('second-delete-attempt');
+            entry.nextState = afterOne(current, fresh.target);
+            await store.write(scope, entries);
+            dispatched = true;
+          });
+          if (!dispatched) fail('adapter-did-not-journal');
+          current = await read(target);
+        }
+        return verify(current, outcome);
+      };
+      if (entry) return continueGroup(state, entry.stage === 'verified' ? 'already-deleted' : 'reconciled');
       const preview = describeExit(state, dayOnly);
       // A date-only confirmation can arrive after staff have already reopened the enrollment.
       if (!dayOnly || preview.exitDate !== null) {
@@ -203,6 +246,8 @@ export function createExitDeletion({ui, store}) {
         await ui.confirmDelete(input, async () => {
           if (attempted) fail('second-delete-attempt');
           entry = {version: 1, stage: 'attempted', keyHash, intentHash, expected, enrollmentIds};
+          if (followMembers)
+            entry.nextState = afterOne(state, state.target);
           entries.push(entry);
           await store.write(scope, entries);
           attempted = true;
@@ -211,7 +256,7 @@ export function createExitDeletion({ui, store}) {
         failure = error;
       }
       if (!attempted) throw failure ?? new ExitDeletionError('adapter-did-not-journal');
-      return verify(await read(target), failure ? 'reconciled' : 'deleted');
+      return continueGroup(await read(target), failure ? 'reconciled' : 'deleted');
     }));
   };
   return {previewExit, deleteExit};
@@ -253,9 +298,12 @@ export function createExitDeletionUi({page}) {
       try {
         await edit.click();
         await popup.waitFor();
-        if (await dialogs.count() !== 1 ||
-            !await popup.getByText(`Edit Exit Data - (${input.clientId})`, {exact: false}).isVisible())
-          fail('exit-popup-mismatch');
+        // The live dialog repeats its title in the caption and the form body.
+        // Check every visible title before touching the single scoped trash control.
+        const text = await popup.innerText();
+        const captions = Array.from(text.matchAll(/\bEdit\s+Exit\s+Data\b(?:\s*-\s*\((\d+)\))?/gi));
+        if (await dialogs.count() !== 1 || !captions.length ||
+            captions.some(match => match[1] !== String(input.clientId))) fail('exit-popup-mismatch');
         const trash = popup.locator(`img.gwt-Image[tabindex="0"][aria-hidden="false"][style*="${trashSprite}"]:visible`);
         if (await trash.count() !== 1) fail('delete-exit-control-unavailable');
         await trash.click();

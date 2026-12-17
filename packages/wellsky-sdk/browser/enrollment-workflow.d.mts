@@ -60,6 +60,9 @@ export interface EnrollmentWorkflowInput extends EnrollmentDiscoveryInput {
   assessment:EnrollmentAssessmentPlan;
 }
 export interface InterimWorkflowInput {
+  /** Edit a previously verified Update with a new key. A differing answer at that
+   * instant must still match the supplied baseline. Requires standard writes. */
+  amendReview?:{enrollmentId:number;reviewId:number;previousAnswers?:Answers};
   key:string;
   /** Key of a verified entry in the same durable store and client scope. */
   enrollmentKey:string;
@@ -229,7 +232,7 @@ export interface HouseholdInterimInput {
   headClientId:number;
   reviewDate:string;
   /** Nonempty selected subset of the enrolled cohort, including a singleton. The head may be excluded. */
-  members:HouseholdMemberPlan[];
+  members:Array<HouseholdMemberPlan & Pick<InterimWorkflowInput,'amendReview'>>;
 }
 export interface HouseholdExitInput extends HouseholdExitDetailInput {
   key:string;

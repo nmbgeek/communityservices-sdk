@@ -41,3 +41,13 @@ export async function enrollHouseholdAndReview(options:{
   });
   return {entry,interim};
 }
+
+/** Use the verified member receipts with the previously approved answer baseline. */
+export function amendmentMember(
+  prior:{clientId:number;enrollmentId:number;reviewId:number},
+  previousAnswers:NonNullable<EnrollmentAssessmentPlan['answers']>,
+  assessment:EnrollmentAssessmentPlan,
+) {
+  const {clientId,enrollmentId,reviewId}=prior;
+  return {clientId,assessment,amendReview:{enrollmentId,reviewId,previousAnswers}};
+}

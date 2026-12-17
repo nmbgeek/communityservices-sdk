@@ -31,11 +31,19 @@ function fixture() {
         members: f.members, exits: f.exits,
       });
     },
-    async confirmDelete(_, beforeConfirm) {
+    async confirmDelete(selected, beforeConfirm) {
       await beforeConfirm();
       assert.equal(journal.at(-1).stage, 'attempted');
       confirms++;
-      for (let i = 0; i < f.commitCount; i++) f.exits[i] = open(f.members[i]);
+      if (f.oneAtATime) {
+        const index = f.members.findIndex(m => m.clientId === selected.clientId && m.enrollmentId === selected.enrollmentId);
+        assert.ok(index >= 0 && f.exits[index].projectExitDate);
+        f.exits[index] = open(f.members[index]);
+        for (const exit of f.exits.filter(e => e.exitSubgroupId === 'linked')) {
+          exit.clientIds = exit.clientIds.filter(id => id !== selected.clientId);
+          exit.enrollmentIds = exit.enrollmentIds.filter(id => id !== selected.enrollmentId);
+        }
+      } else for (let i = 0; i < f.commitCount; i++) f.exits[i] = open(f.members[i]);
       if (f.loseResponse) throw Error('response unavailable');
     },
   };
@@ -44,7 +52,7 @@ function fixture() {
     read: async () => structuredClone(journal),
     write: async (_, records) => { journal = structuredClone(records); },
   };
-  return Object.assign(f, {helper: () => createExitDeletion({ui, store}), count: () => confirms, journal: () => structuredClone(journal)});
+  return Object.assign(f, {helper: (confirmLinkedMembers = false) => createExitDeletion({ui, store, confirmLinkedMembers}), count: () => confirms, journal: () => structuredClone(journal)});
 }
 
 test('reopens the entire linked exit and preserves a separate exit from the same household', async () => {
@@ -190,14 +198,18 @@ test('UI scopes the trash to Edit Exit and journals before clicking Yes', {skip:
   try {
     const sprite = 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAU0lEQVR42mNgGAWUAoeIBAXb4OT7tiHJ/1EwUAwkR5ahGIYRiQePBXQBNHf9qAWjFoxaMGoBcRY8JNoCYN1AhgUp/kDNN4iw4KJdcIrXaNVMNgAAYqyJxS7axF0AAAAASUVORK5CYII=';
     const trap = `<img aria-hidden="false" class="gwt-Image" tabindex="0" style="width:24px;height:24px;background:url(data:image/png;base64,${sprite})">`;
-    for (const wrongPrompt of [false, true]) {
+    for (const mode of ['single', 'duplicate', 'hidden-conflict', 'nested-conflict', 'wrong-client', 'wrong-prompt']) {
+      const wrongPrompt = mode === 'wrong-prompt';
+      const wrongClient = mode === 'wrong-client' || mode === 'nested-conflict';
       const page = await browser.newPage();
       await page.route('**/*', route => route.fulfill({contentType: 'text/html', body: `
         <div>Client - (1)</div>
         <img id="ClientEntryExitTab.editExit-imageLink_50" title="Edit Exit" width="24" height="24">
         ${trap}
         <div id="exit" role="dialog" hidden>
-          <h2>Edit Exit Data - (1)</h2>
+          <h2>Edit Exit Data - (1)${mode === 'nested-conflict' ? '<br>Edit Exit Data - (10)' : ''}</h2>
+          ${mode === 'single' ? '' : `<div ${mode === 'hidden-conflict' ? 'hidden' : ''}>
+            Edit Exit Data - (${['wrong-client','hidden-conflict'].includes(mode) ? 10 : 1}) Example</div>`}
           ${trap}
           <button id="ExitDataPopup.cancel-button">Cancel</button>
         </div>
@@ -218,13 +230,55 @@ test('UI scopes the trash to Edit Exit and journals before clicking Yes', {skip:
       await page.goto(connection.moduleBaseUrl + 'index.html');
       const ui = createExitDeletionUi({page});
       const run = () => ui.withLock(() => ui.confirmDelete(input, () => page.evaluate(() => events.push('journal'))));
-      if (wrongPrompt) await assert.rejects(run(), {reason: 'unsupported-confirmation'});
+      if (wrongClient) await assert.rejects(run(), {reason: 'exit-popup-mismatch'});
+      else if (wrongPrompt) await assert.rejects(run(), {reason: 'unsupported-confirmation'});
       else await run();
       assert.deepEqual(await page.evaluate(() => events),
-        wrongPrompt ? ['edit', 'trash', 'no', 'cancel'] : ['edit', 'trash', 'journal', 'yes']);
+        wrongClient ? ['edit', 'cancel'] : wrongPrompt ? ['edit', 'trash', 'no', 'cancel'] : ['edit', 'trash', 'journal', 'yes']);
       await page.close();
     }
   } finally {
     await browser.close();
+  }
+});
+
+test('opt-in member confirmations recover a lost read and preserve a separate same-day exit', async () => {
+  const f = fixture();
+  const other = structuredClone(f.exits[2]);
+  const confirmed = {...input, expectedExitDate: '2026-02-02', expectedEnrollmentIds: [50, 51]};
+  f.unavailable = f.oneAtATime = true;
+  await assert.rejects(f.helper(true).deleteExit(confirmed), /read unavailable/);
+  f.unavailable = false;
+  await assert.rejects(f.helper().deleteExit(confirmed), {reason:'unresolved-delete'});
+  assert.equal(f.count(), 1);
+  f.loseResponse = true;
+  await assert.rejects(f.helper(true).deleteExit(confirmed), /response unavailable/);
+  assert.equal((await f.helper(true).deleteExit(confirmed)).outcome, 'reconciled');
+  assert.equal((await f.helper(true).deleteExit(confirmed)).outcome, 'already-deleted');
+  assert.equal(f.count(), 2);
+  assert.deepEqual(f.exits[2], other);
+});
+
+test('member confirmation stops on drift or an old receipt without an intermediate fingerprint', async () => {
+  for (const mode of ['separate','remaining','legacy']) {
+    const f = fixture();
+    f.unavailable = f.oneAtATime = true;
+    const confirmed = {...input, expectedExitDate:'2026-02-02', expectedEnrollmentIds:[50,51]};
+    await assert.rejects(f.helper(mode !== 'legacy').deleteExit(confirmed), /read unavailable/);
+    f.unavailable = false;
+    if (mode !== 'legacy') f.exits[mode === 'separate' ? 2 : 1].destination = 'Changed';
+    await assert.rejects(f.helper(true).deleteExit(confirmed), {reason:'unresolved-delete'});
+    assert.equal(f.count(), 1);
+  }
+});
+
+test('follow-up confirmations require both the approved member IDs and exit date', async () => {
+  for (const conditions of [{expectedExitDate:'2026-02-02'}, {expectedEnrollmentIds:[50,51]}]) {
+    const f = fixture();
+    f.oneAtATime = true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(f.helper(true).deleteExit({...input, ...conditions}), {reason:'unresolved-delete'});
+      assert.equal(f.count(), 1);
+    }
   }
 });

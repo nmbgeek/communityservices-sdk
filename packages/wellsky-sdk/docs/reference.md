@@ -25,6 +25,14 @@ Runtime exports at the root: `SubassessmentRecordsetError`, `MobileAnswerPreflig
 
 ## Browser helpers
 
+A full `readEnrollment` navigates through the client chart and closes open dialogs.
+When editing multiple independent rows, call `enrollmentSession.readEnrollmentIdentity(target)`
+after the initial full read to check the same active client and enrollment, provider and
+enrollment type without closing the editor. It reads fresh server data using the existing
+page session and rejects a missing or changed context. Check the displayed client and
+row separately before each save. Use a full read outside the editor for membership,
+exit, review or revision checks. Custom readers may omit the identity method.
+
 Import from `@choiceapps/communityservices-sdk/browser` in server-side ESM. These helpers use the tenant supplied by your application. Browser interfaces require `playwright-core`; some orchestration helpers use REST plus injected UI ports rather than directly launching a browser.
 
 Runtime exports: `BusinessObjectsError`, `createBusinessObjectsInbox`, `AttachmentConflictError`, `CoordinatedEntryEventConflictError`, `EnrollmentWorkflowError`, `EnrollmentReadError`, `MemberEntryDateInputError`, `entryExitTypes`, `LoginError`, `SessionInterruptedError`, `createFileGwtMutationStore`, `createPlaywrightEnrollmentHelpers`, `createPlaywrightGwtSession`, `createCasePlanUi`, `createCasePlans`, `createClientCreator`, `createClientProfile`, `normalizeProfileAlias`, `validProfileNameCorrection`, `createClientProfileUi`, `createClientWorkflows`, `createCoordinatedEntryEventRecorder`, `createDateOfBirth`, `createDateOfBirthUi`, `createEnrollmentWorkflow`, `createHouseholdExitUi`, `createHouseholdUi`, `createHouseholds`, `createMemberEntryDatePort`, `createProgramDiscovery`, `createServiceRecorder`, `createServiceUi`, `getHouseholdOptions`, `getSsvfServiceRules`, `openEnrollmentSession`, `openUiSession`, `validateBirthDate`, `resolveUiConnection`.
@@ -36,10 +44,10 @@ Runtime exports: `BusinessObjectsError`, `createBusinessObjectsInbox`, `Attachme
 | Client creation | [Client creation](../browser/client-creation.d.mts) | `create`, `lookup`, `resolveCreated`; no automatic demographic matching |
 | Household management | [Households](../browser/households.d.mts) | `hasOperation`, `activePeers`, `create`, `read`, `includeMembers` (new or returning members), `addMembers`, `endMembers`, and `updateRelationships`. A rejoin preserves previous membership periods. |
 | Client Notes, goals and action steps | [Case plans](../browser/case-plans.d.mts) | Create/update methods, supported value fields and record IDs |
-| Profile fields and Sex | [Client profile](../browser/client-profile.d.mts) | `read`, `update`, opt-in `onDiagnostic` write and verification events |
+| Profile fields and Sex | [Client profile](../browser/client-profile.d.mts) | `read`, `update`, opt-in `onDiagnostic` write and verification events, [alias preservation](profiles.md#preserve-an-intervening-alias-edit) |
 | Calendar DOB | [Birth dates](../browser/date-of-birth.d.mts) | `read`, `validate`, `verify`, `update`, and [historical Entry backfill and staff-review reasons](profiles.md#backdated-entry-with-a-later-dob) |
 | Provider assessment defaults | [Discovery](../browser/program-discovery.d.mts) | `listAssessments`, `getProviderAssessments` |
-| Enrollment and household lifecycle | [Workflow](../browser/enrollment-workflow.d.mts) | Discovery, durable form revisions, `invalidateMetadata`, [archived picklist catalogs](enrollments.md#when-a-picklist-changes-between-entry-and-a-review-or-exit) via `readLegacyFormSnapshot`, entry, `correctEntry`, `resolveEntryCorrection`, `adoptEnrollment`, `adoptHouseholdEnrollment`, `discoverHouseholdEnrollment`, `registerEntryRows`, native household/group identity, opt-in concurrent member enrollments, interim, `exitEnrollment`, `exitHousehold`, `getStatus` and `getHouseholdStatus` with the recorded discovery mode and original entry instant; `EntryExitType` and per-type `assessmentLocations` in [enrollments](enrollments.md) |
+| Enrollment and household lifecycle | [Workflow](../browser/enrollment-workflow.d.mts) | Discovery, durable form revisions, `invalidateMetadata`, [archived picklist catalogs](enrollments.md#when-a-picklist-changes-between-entry-and-a-review-or-exit) via `readLegacyFormSnapshot`, entry, `correctEntry`, `resolveEntryCorrection`, `adoptEnrollment`, `adoptHouseholdEnrollment`, `discoverHouseholdEnrollment`, `registerEntryRows`, native household/group identity, opt-in concurrent member enrollments, interim and [verified amendments](enrollments.md#amend-a-verified-interim-review), `exitEnrollment`, `exitHousehold`, `getStatus` and `getHouseholdStatus` with the recorded discovery mode and original entry instant; `EntryExitType` and per-type `assessmentLocations` in [enrollments](enrollments.md) |
 | Entry-date and exit UI ports | [Member entry](../browser/member-entry-date.d.mts), [exit](../browser/household-exit.d.mts) | Pre-attachment `validateMemberEntryDatePlan`, fresh cohort reads, all nine `EntryExitType` labels and targeted completion |
 | Services and recovery diagnostics | [Service recording](../browser/service-recording.d.mts) | `record`, `recordBulk`, Funding Sources, `RecoveryDiagnostic` |
 | SSVF conditional rules | [SSVF types](../browser/ssvf-rules.d.mts) | [Field rules](../SSVF.md) and dated option snapshots |
@@ -72,7 +80,7 @@ See [shelter contracts](../browser/shelters.d.mts), [shelter workflow](shelters.
 
 ## Entry / Exit deletion
 
-`createExitDeletion`, `createExitDeletionUi`, and `ExitDeletionError` support previewing an exit subgroup and reopening its linked enrollments with optional staff-confirmed date and membership checks. See the [exit deletion contract](enrollments.md#delete-an-exit-and-reopen-enrollments) and [declarations](../browser/exit-deletion.d.mts).
+`createExitDeletion`, `createExitDeletionUi`, and `ExitDeletionError` support previewing an exit subgroup and reopening its linked enrollments with optional staff-confirmed date and membership checks. With both checks supplied, the factory option `confirmLinkedMembers: true` allows a separate confirmation for each member when WellSky reopens them individually. See the [exit deletion contract](enrollments.md#delete-an-exit-and-reopen-enrollments) and [declarations](../browser/exit-deletion.d.mts).
 
 `createEnrollmentDeletion`, `createEnrollmentDeletionUi`, and `EnrollmentDeletionError`: [deletion contract](enrollments.md#delete-an-entry--exit), [declarations](../browser/enrollment-deletion.d.mts). `deleteEnrollment` confirms the selected record's UI deletion, journals before confirmation, and verifies absence through fresh active enrollment reads.
 
