@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.20.0 - 2026-12-17
+
+- Capture the active browser session's GWT serialization policy and headers passively on login (invalidated on reauthentication) so enrollment reads, picklist label reads, DOB reads, household absence checks, Client Record post-save readback, and program catalog discovery execute directly over authenticated GWT-RPC / HQL without redundant page navigation.
+- Read validated exit details (`destinationOther`, `reasonForLeavingOther`, `rentalSubsidyType`, and legacy subsidy check) directly from `SpEntryExit` HQL during enrollment reads, avoiding repeated Exit dialog opens while preserving UI fallback when any field is unexpected.
+- Prepare `add-household-members` (`updateEntryExitWithHouseholdMembers`) and `create-interim-update` (`createEntryExitReview` / `createEntryExitReviewWithHouseholdMembers`) directly from fresh `ClientService.getEntryExit` DTOs and live picklist codes, with strict type-signature and backreference validation that falls back fail-closed to the UI dialog on any drift.
+- Support single-open `exitUi.saveExit(input, beforeSave)` in `exitHousehold` so the Exit dialog is configured, validated, journaled, and saved in a single open; remove redundant navigation in `prepare()` for interim reviews.
+- Deduplicate provider lookups, live lookup-catalog refreshes, and head/review enrollment snapshots within a household workflow run, and parallelize independent per-member REST preflight and post-mutation member assessment writes with bounded concurrency while keeping durable journals and page locks serialized.
+
 ## 0.19.0 - 2026-12-17
 
 - Verify every visible Edit Exit Data caption before confirming exit deletion, add opt-in per-member confirmation (`confirmLinkedMembers`) for dated linked exits, tolerate explicitly blank retired lookups on untouched Entry correction rows, and scope Entry correction schema checks to edited subassessments (#37).

@@ -19,3 +19,15 @@ export function expectedExitDetails(input){
  }else if(reason!==undefined)throw Error('Reason for leaving explanation does not apply');
  return {destinationDetails:details??null,reasonForLeavingOther:reason??null};
 }
+
+/** Validate stored exit details from either HQL or UI reads using identical rules. */
+export function validateStoredExitDetails({destination,destinationOther,reasonForLeaving,reasonForLeavingOther,rentalSubsidyType,legacySubsidy}){
+ if(legacySubsidy!==null&&legacySubsidy!==undefined&&legacySubsidy!=='')throw Error('Unrecognized legacy subsidy form');
+ const dest=normalize(destination),reason=normalize(reasonForLeaving);
+ const destOther=destinationOther??'',reasonOther=reasonForLeavingOther??'';
+ const subsidy=rentalSubsidyType?normalize(rentalSubsidyType):'';
+ if((dest===rentalDestination)!==Boolean(subsidy))throw Error('Exit subsidy form mismatch');
+ if(dest!=='Other'&&destOther||reason!=='Other'&&reasonOther)throw Error('Unexpected stored Other explanation');
+ const destinationDetails=dest===rentalDestination?{kind:'rental-subsidy',rentalSubsidyType:subsidy}:dest==='Other'?{kind:'other',explanation:destOther}:undefined;
+ return expectedExitDetails({destination:dest,reasonForLeaving:reason,...(destinationDetails?{destinationDetails}:{}),...(reason==='Other'?{reasonForLeavingOther:reasonOther}:{})});
+}

@@ -1,0 +1,220 @@
+import {sessionGeneration} from './session-authentication.mjs';
+import {decodeMappedResponse} from './gwt-mapped.mjs';
+
+const RPC_INTERFACE='com.bowmansystems.sp5.core.client.services.GenericService';
+const GWT_ALPHABET='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789$_';
+const sessionWires=new WeakMap();
+
+function parseGwtResponse(body) {
+ if(typeof body!=='string'||!body.startsWith('//OK[')||body.length>5_000_000)throw Error('GWT read failed');
+ const values=JSON.parse(body.slice(4).replace(/"(?:[^"\\]|\\.)*"|'([A-Za-z0-9$_]+)'/g,(token,long)=>long===undefined?token.replace(/\\(?:x([0-9a-fA-F]{2})|.)/g,(escape,hex)=>hex===undefined?escape:`\\u00${hex}`):JSON.stringify(long)));
+ if(values.pop()!==7||values.pop()!==0)throw Error('Unsupported GWT response');
+ const strings=values.pop();
+ if(!Array.isArray(strings)||strings.some(s=>typeof s!=='string'))throw Error('Invalid GWT strings');
+ return {values,strings};
+}
+
+function decodeGwtLong(token) {
+ if(typeof token!=='string'||!token.length)throw Error('Invalid GWT long');
+ let n=0n;
+ for(const c of token){
+  const digit=GWT_ALPHABET.indexOf(c);
+  if(digit<0)throw Error('Invalid GWT long');
+  n=n*64n+BigInt(digit);
+ }
+ n=BigInt.asIntN(64,n);
+ const number=Number(n);
+ if(!Number.isSafeInteger(number))throw Error('GWT integer exceeds safe range');
+ return number;
+}
+
+/** Passively capture the active session's GWT policy and headers from any /service/ request.
+ * Automatically invalidates when sessionGeneration(page) changes on reauthentication. */
+export function attachSessionWire(page,moduleBaseUrl) {
+ const existing=sessionWires.get(page);
+ if(existing?.listener){
+  if(existing.generation==='unmanaged'&&sessionGeneration(page)!=='unmanaged')existing.generation=sessionGeneration(page);
+  return existing.detach;
+ }
+ const prefix=moduleBaseUrl+'service/';
+ const state={generation:sessionGeneration(page),wire:undefined,moduleBaseUrl};
+ const listener=request=>{
+  if(!request.url().startsWith(prefix))return;
+  const body=request.postData();
+  if(!body?.startsWith('7|0|'))return;
+  const tokens=body.split('|');
+  const policy=tokens[4];
+  if(!policy||!/^[A-Fa-f0-9]{16,64}$/.test(policy))return;
+  const capturedGen=sessionGeneration(page);
+  Promise.resolve(request.allHeaders()).then(h=>{
+   const headers=Object.fromEntries(['content-type','x-gwt-module-base','x-gwt-permutation'].map(k=>[k,h?.[k]]));
+   if(Object.values(headers).some(v=>typeof v!=='string'||!v))return;
+   if(sessionGeneration(page)!==capturedGen)return;
+   state.generation=capturedGen;
+   state.wire={policy,headers};
+  }).catch(()=>{});
+ };
+ state.listener=listener;
+ state.detach=()=>{
+  if(typeof page.off==='function')page.off('request',listener);
+  sessionWires.delete(page);
+ };
+ if(typeof page.on==='function')page.on('request',listener);
+ sessionWires.set(page,state);
+ return state.detach;
+}
+
+export function getSessionWire(page,moduleBaseUrl) {
+ const state=sessionWires.get(page);
+ if(!state?.wire)return undefined;
+ if(state.generation!==sessionGeneration(page)){state.wire=undefined;return undefined;}
+ if(moduleBaseUrl&&state.moduleBaseUrl!==moduleBaseUrl)return undefined;
+ return state.wire;
+}
+
+export function setSessionWire(page,moduleBaseUrl,wire) {
+ const existing=sessionWires.get(page);
+ if(existing){
+  existing.generation=sessionGeneration(page);
+  existing.moduleBaseUrl=moduleBaseUrl;
+  existing.wire=wire;
+ }else{
+  sessionWires.set(page,{generation:sessionGeneration(page),moduleBaseUrl,wire});
+ }
+}
+
+export function clearSessionWire(page) {
+ const state=sessionWires.get(page);
+ if(state)state.wire=undefined;
+}
+
+export function buildMappedRequest(moduleBaseUrl,wire,query,limit=1001,offset=0) {
+ if(!wire||!/^SELECT /.test(query)||/[|\\\r\n]/.test(query))throw Error('Invalid mapped read');
+ const strings=[moduleBaseUrl,wire.policy,RPC_INTERFACE,'getMappedResults','java.lang.String/2004016611','java.util.HashMap/1797211028','I','Z',query+` LIMIT ${limit},${offset}`];
+ const body=['7','0',strings.length,...strings,1,2,3,4,5,5,6,7,7,8,9,0,0,limit,1,''].join('|');
+ return {url:moduleBaseUrl+'service/MetaQueryService',headers:wire.headers,body};
+}
+
+export function buildServiceRpcRequest(moduleBaseUrl,wire,service,method,paramTypes,args) {
+ if(!wire||!service||!method)throw Error('Invalid GWT service RPC');
+ const strings=[moduleBaseUrl,wire.policy,RPC_INTERFACE,method,...paramTypes];
+ const typeIdxs=paramTypes.map((_,i)=>i+5);
+ const body=['7','0',strings.length,...strings,1,2,3,4,paramTypes.length,...typeIdxs,...args,''].join('|');
+ return {url:moduleBaseUrl+'service/'+service,headers:wire.headers,body};
+}
+
+export async function postGwtRpc(page,request,timeoutMs=30000) {
+ return page.evaluate(async({url,headers,body,timeoutMs})=>{
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);
+  try{
+   const r=await fetch(url,{method:'POST',headers,body,credentials:'same-origin',redirect:'error',signal:controller.signal});
+   return {status:r.status,body:await r.text()};
+  }finally{clearTimeout(timer);}
+ },{...request,timeoutMs});
+}
+
+export async function postGwtBatch(page,requests,timeoutMs=30000) {
+ if(!requests.length)return [];
+ if(requests.length===1)return [await postGwtRpc(page,requests[0],timeoutMs)];
+ return page.evaluate(async({requests,timeoutMs})=>{
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);
+  try{
+   return await Promise.all(requests.map(async({url,headers,body})=>{
+    const r=await fetch(url,{method:'POST',headers,body,credentials:'same-origin',redirect:'error',signal:controller.signal});
+    return {status:r.status,body:await r.text()};
+   }));
+  }finally{clearTimeout(timer);}
+ },{requests,timeoutMs});
+}
+
+/** Decode ClientService.getClientDateOfBirth response into epoch milliseconds or null. */
+export function decodeGwtDate(body) {
+ const {values,strings}=parseGwtResponse(body);
+ if(values.length===1&&values[0]===0&&strings.length===0)return null;
+ if(values.length===2&&values[1]===1&&typeof values[0]==='string'&&strings.length===1&&strings[0].startsWith('java.util.Date/')){
+  return decodeGwtLong(values[0]);
+ }
+ throw Error('Unexpected GWT Date response');
+}
+
+/** Decode HouseholdService.getCurrentClientHouseholds(clientId, true) LinkedHashMap response.
+ * Validates the root LinkedHashMap, entry count, and HouseholdRelationshipInfo member labels. */
+export function decodeGwtHouseholdClientIds(body,targetClientId) {
+ const {values,strings}=parseGwtResponse(body);
+ if(!values.length)throw Error('Invalid household response');
+ const rootTag=values[values.length-1];
+ if(!Number.isSafeInteger(rootTag)||rootTag<1||!strings[rootTag-1]?.startsWith('java.util.LinkedHashMap/'))throw Error('Invalid household map response');
+ // Empty LinkedHashMap: //OK[0,0,1,["java.util.LinkedHashMap/..."],0,7] -> values = [0, 0, 1]
+ if(values.length===3&&values[0]===0&&values[1]===0&&values[2]===1){
+  return {hasHouseholds:false,clientIds:[targetClientId]};
+ }
+ // LinkedHashMap serializes: rootTag (at end), accessOrderFlag (0 or 1), entryCount (values[len-3])
+ const entryCount=values[values.length-3];
+ if(!Number.isSafeInteger(entryCount)||entryCount<0)throw Error('Invalid household map count');
+ if(entryCount===0)return {hasHouseholds:false,clientIds:[targetClientId]};
+ const infoTag=strings.findIndex(s=>s.startsWith('com.bowmansystems.sp5.core.client.dto.HouseholdRelationshipInfo/'))+1;
+ if(!infoTag)throw Error('Missing HouseholdRelationshipInfo in household response');
+ const ids=new Set([targetClientId]);
+ let foundInfo=0;
+ // Each HouseholdRelationshipInfo appears in the reverse stream as [..., labelStringIdx, infoTag].
+ for(let i=values.length-1;i>=1;i--){
+  if(values[i]!==infoTag)continue;
+  const labelIdx=values[i-1];
+  if(!Number.isSafeInteger(labelIdx)||labelIdx<1||labelIdx>strings.length)continue;
+  const label=strings[labelIdx-1];
+  const match=/^\((\d+)\)\s/.exec(label);
+  if(match){
+   const cid=Number(match[1]);
+   if(!Number.isSafeInteger(cid)||cid<=0)throw Error('Invalid household member client ID');
+   ids.add(cid);
+   foundInfo++;
+  }
+ }
+ if(!foundInfo)throw Error('Incomplete household member response');
+ return {hasHouseholds:true,clientIds:[...ids].sort((a,b)=>a-b)};
+}
+
+/** Read all 10 Client Record fields for an active client via a single SpClient HQL query. */
+export async function readClientRecordHql(page,moduleBaseUrl,wire,clientId) {
+ const query=`SELECT c.clientId AS clientId, c.active AS active, c.firstName AS firstName, c.middleName AS middleName, c.lastName AS lastName, c.suffix AS suffix, c.searchAlias AS search_alias, c.socSecNo AS socSecNo, c.nameDataQualityValue.name AS nameDataQuality, c.ssnDataQualityValue.name AS ssnDataQuality, c.veteranStatus.name AS veteranStatus, c.sex.name AS sex FROM SpClient AS c WHERE c.clientId = ${clientId}`;
+ const response=await postGwtRpc(page,buildMappedRequest(moduleBaseUrl,wire,query,5));
+ if(response.status!==200)throw Error('Client Record HQL read failed');
+ const data=decodeMappedResponse(response.body);
+ if(data.total!==1||data.rows.length!==1)throw Error('Client Record HQL row missing');
+ const row=data.rows[0];
+ if(row.clientId!==clientId||row.active!==true)throw Error('Active Client Record unavailable');
+ const str=v=>v===null||v===undefined?'':typeof v==='string'?v:(()=>{throw Error('Invalid Client Record field');})();
+ return {
+  firstName:str(row.firstName),
+  middleName:str(row.middleName),
+  lastName:str(row.lastName),
+  suffix:str(row.suffix),
+  search_alias:str(row.search_alias),
+  socSecNo:str(row.socSecNo),
+  nameDataQuality:str(row.nameDataQuality),
+  ssnDataQuality:str(row.ssnDataQuality),
+  veteranStatus:str(row.veteranStatus),
+  sex:str(row.sex),
+ };
+}
+
+/** Navigate a real WellSky session page to a client's Entry / Exit tab without opening any Entry dialog. */
+export async function openClientEntryExitTab(page,moduleBaseUrl,clientId) {
+ const ready=()=>page.waitForFunction(()=>!document.body.innerText.includes('Processing...')&&!document.body.innerText.includes('Loading...'),null,{timeout:30000});
+ const control=name=>page.locator(`[id="${name}"]:visible`);
+ const clientHeading=page.getByText(new RegExp(`^Client - \\(${clientId}\\)`));
+ if(!await clientHeading.isVisible()){
+  const switcher=page.locator('select:visible').filter({has:page.locator(`option[value="${clientId}"]`)});
+  if(await switcher.count()===1&&await control('ClientMainView.householdSubmitButton').isVisible()){
+   await switcher.selectOption(String(clientId));await control('ClientMainView.householdSubmitButton').click();
+  }else{
+   if(new URL(page.url()).hash===`#loadClient;clientId=${clientId}`)throw Error('Client navigation did not load the requested client');
+   await page.goto(moduleBaseUrl+`index.html#loadClient;clientId=${clientId}`);
+  }
+  await clientHeading.waitFor();await ready();
+ }
+ const backdate=control('BackDateSystemDatePopup.useSysDateBtn');
+ if(await backdate.count()){await backdate.last().click();await ready();}
+ await page.getByRole('tab',{name:'Summary',exact:true}).click();await ready();
+ await page.getByRole('tab',{name:'Entry / Exit',exact:true}).click();await ready();
+}

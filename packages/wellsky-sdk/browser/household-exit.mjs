@@ -2,6 +2,7 @@ import {pageConnection} from './connection.mjs';
 import {createPlaywrightGwtSession} from './playwright-session.mjs';
 import {withPageLock} from './page-lock.mjs';
 import {expectedExitDetails,rentalDestination} from './exit-details.mjs';
+import {getSessionWire,openClientEntryExitTab} from './gwt-wire.mjs';
 
 const label=value=>value.replace(/\s*\(HUD\)\s*$/,'').trim();
 const id=value=>Number.isSafeInteger(value)&&value>0;
@@ -24,6 +25,7 @@ export function createHouseholdExitUi({page}){
  const open=async target=>{
   const url=new URL(page.url());if(url.origin!==new URL(base).origin||url.pathname!==new URL(base).pathname+'index.html')throw Error('Configured application page required');
   await cancel();const snapshot=await reader.readEnrollment(target);
+  if(getSessionWire(page,base))await openClientEntryExitTab(page,base,target.clientId);
   await control(`ClientEntryExitTab.editExit-imageLink_${target.enrollmentId}`).click();await control('ExitDataPopup.cancel-button').waitFor();await ready();
   if(!(await page.locator('body').innerText()).includes(`Edit Exit Data - (${target.clientId})`))throw Error('Exit client mismatch');
   return snapshot;
@@ -87,18 +89,21 @@ export function createHouseholdExitUi({page}){
   for(const [part,value]of Object.entries(parts)){const field=page.getByLabel(`Exit Date ${part}`,{exact:true});if(['Month','Day','Year'].includes(part))await field.fill(value);else await field.selectOption({label:value});if(await field.inputValue()!==value)throw Error('Exit date did not match');}
   for(const [field,name]of [['destination','Destination'],['reasonForLeaving','Reason for Leaving']])if(await page.getByLabel(name,{exact:true}).inputValue()!==chosen[field])throw Error('Exit choice did not match');
  };
+ const saveExit=Object.assign((input,beforeSave)=>withPageLock(page,async()=>{
+  try{
+   await configure(input);
+   if(typeof beforeSave==='function')await beforeSave();
+   await control('ExitDataPopup.saveAndContinue-button').click();
+   await control('ExitDataPopup.cancel-button').waitFor({state:'hidden',timeout:30000});
+   await ready();
+   // A success screen is not proof of a committed household exit. The caller must read it back.
+  }finally{await cancel();}
+ }),{supportsBeforeSave:true});
  return {connection,
+  supportsBeforeSave:true,
   listOptions:target=>withPageLock(page,async()=>{if(!id(target?.clientId)||!id(target?.enrollmentId))throw Error('Valid exit target required');try{await open(target);const result={destinations:await options('Destination'),reasons:await options('Reason for Leaving'),rentalSubsidyTypes:[]};const rental=result.destinations.filter(o=>o.name===rentalDestination);if(rental.length>1)throw Error('Ambiguous rental destination');if(rental.length){await page.getByLabel('Destination',{exact:true}).selectOption(rental[0].value);await ready();if(!await page.getByLabel('Rental Subsidy Type',{exact:true}).isVisible())throw Error('Rental subsidy field unavailable');result.rentalSubsidyTypes=await options('Rental Subsidy Type');}return result;}finally{await cancel();}}),
   readExitDetails:target=>withPageLock(page,async()=>{if(!id(target?.clientId)||!id(target?.enrollmentId))throw Error('Valid exit target required');try{const snapshot=await open(target);if(!snapshot.exits.some(e=>e.clientId===target.clientId&&e.enrollmentId===target.enrollmentId&&e.projectExitDate))throw Error('Saved exit required');return await readDetails();}finally{await cancel();}}),
   validateExit:input=>withPageLock(page,async()=>{try{await configure(input);}finally{await cancel();}}),
-  saveExit:input=>withPageLock(page,async()=>{
-   try{
-    await configure(input);
-    await control('ExitDataPopup.saveAndContinue-button').click();
-    await control('ExitDataPopup.cancel-button').waitFor({state:'hidden',timeout:30000});
-    await ready();
-    // A success screen is not proof of a committed household exit. The caller must read it back.
-   }finally{await cancel();}
-  }),
+  saveExit,
  };
 }

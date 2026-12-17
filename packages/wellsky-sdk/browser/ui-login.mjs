@@ -6,6 +6,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createFileGwtMutationStore} from './file-store.mjs';
 import {attachAuthentication} from './session-authentication.mjs';
+import {attachSessionWire} from './gwt-wire.mjs';
 import {completeOktaLogin,readOktaOrigin} from './okta-login.mjs';
 import {withPageLock} from './page-lock.mjs';
 import {waitForLogin,submitExpiredPassword,restoreOriginalPassword,probeAuthentication} from './password-recovery.mjs';
@@ -80,6 +81,7 @@ async function loginUiSession({chromium,tenant,moduleBaseUrl,envFile='.env',exec
      return route.continue();
     });
     const page=reuse?existing.page:await context.newPage();page.setDefaultTimeout(timeoutMs);
+    attachSessionWire(page,connection.moduleBaseUrl);
     const oktaRoute=url=>url.origin===oktaOrigin;
     // The page-level handler takes precedence over the tenant-only context route during login.
     if(oktaOrigin)await page.route(oktaRoute,route=>route.continue());

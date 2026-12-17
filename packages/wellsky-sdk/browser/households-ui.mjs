@@ -1,5 +1,6 @@
 import { pageConnection } from "./connection.mjs";
 import { withPageLock } from "./page-lock.mjs";
+import { buildServiceRpcRequest, decodeGwtHouseholdClientIds, getSessionWire, postGwtRpc } from "./gwt-wire.mjs";
 
 /** Household absence and history-aware membership edits through the native Household tab. */
 export function createHouseholdUi({ page }) {
@@ -45,6 +46,21 @@ export function createHouseholdUi({ page }) {
   };
   const confirmNoHouseholds = (clientId) =>
     withPageLock(page, async () => {
+      const wire = getSessionWire(page, base);
+      if (wire) {
+        if (
+          !Number.isSafeInteger(clientId) ||
+          clientId < 1 ||
+          new URL(page.url()).origin + new URL(page.url()).pathname !== base + "index.html"
+        )
+          throw Error("Client and configured application page required");
+        const response = await postGwtRpc(
+          page,
+          buildServiceRpcRequest(base, wire, "HouseholdService", "getCurrentClientHouseholds", ["I", "Z"], [clientId, 1]),
+        );
+        if (response.status !== 200) throw Error("Household read failed");
+        return !decodeGwtHouseholdClientIds(response.body, clientId).hasHouseholds;
+      }
       await open(clientId);
       return await page
         .getByText("This Client is not currently a member of any Households.", { exact: true })

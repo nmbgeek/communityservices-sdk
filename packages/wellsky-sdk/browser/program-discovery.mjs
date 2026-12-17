@@ -1,5 +1,6 @@
 import {pageConnection} from './connection.mjs';
 import {decodeMappedResponse} from './gwt-mapped.mjs';
+import {getSessionWire} from './gwt-wire.mjs';
 import {withPageLock} from './page-lock.mjs';
 
 const positiveId=value=>{if(!Number.isSafeInteger(value)||value<1)throw Error('Positive provider ID required');return value;};
@@ -17,6 +18,8 @@ export function createProgramDiscovery({page}) {
   };
   const initialize=async()=>{
     guard();if(await page.locator('[role=dialog]:visible').count())throw Error('Close dialogs before catalog discovery');
+    const existing=getSessionWire(page,base);
+    if(existing){wire=existing;return;}
     let pending;
     const listener=request=>{
       if(request.url()===base+'service/MetaQueryService'&&request.postData()?.includes('|getMappedResults|')){

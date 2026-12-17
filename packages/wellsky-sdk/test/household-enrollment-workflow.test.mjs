@@ -946,7 +946,7 @@ test('current and projected coverage share one head snapshot and a later attempt
  const before=mutationState(f);
  for(let attempt=1;attempt<=2;attempt++){
   await assert.rejects(f.workflow().exitHousehold(selectedExit([1],'head-exit',reviewDate)),/without an enrolled head/);
-  assert.equal(heads,2*attempt); // One native-link anchor and one coverage snapshot.
+  assert.equal(heads,attempt); // One shared anchor and coverage snapshot.
   assert.deepEqual(mutationState(f),before);
  }
 });

@@ -1,6 +1,7 @@
 import {pageConnection} from './connection.mjs';
 import {withPageLock} from './page-lock.mjs';
 import {validateBirthDate} from './date-of-birth.mjs';
+import {buildServiceRpcRequest,decodeGwtDate,getSessionWire,postGwtRpc} from './gwt-wire.mjs';
 
 /** UI verification plus correction of DOB at an existing enrollment's entry date. */
 export function createDateOfBirthUi({page}){
@@ -24,6 +25,16 @@ export function createDateOfBirthUi({page}){
   if(rendered!==dateOfBirth)throw Error('Browser timezone cannot display the REST DOB encoding on the intended date');
  };
  const read=clientId=>withPageLock(page,async()=>{
+  const wire=getSessionWire(page,base);
+  if(wire){
+   if(!Number.isSafeInteger(clientId)||clientId<1||new URL(page.url()).origin+new URL(page.url()).pathname!==base+'index.html')throw Error('Client and configured application page required');
+   const response=await postGwtRpc(page,buildServiceRpcRequest(base,wire,'ClientService','getClientDateOfBirth',['I'],[clientId]));
+   if(response.status!==200)throw Error('DOB read failed');
+   const epochMs=decodeGwtDate(response.body);
+   if(epochMs===null)return null;
+   const rendered=await page.evaluate(ms=>{const d=new Date(ms);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');},epochMs);
+   return validateBirthDate(rendered);
+  }
   await navigate(clientId);
   const text=await page.getByText('Date of Birth',{exact:true}).evaluate(e=>e.closest('td').nextElementSibling.innerText.trim());
   if(!text)return null;

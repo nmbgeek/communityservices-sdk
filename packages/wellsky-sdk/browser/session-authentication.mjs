@@ -1,6 +1,7 @@
 import {dashboardHashes,pageConnection} from './connection.mjs';
 import {randomUUID} from 'node:crypto';
 import {AttachmentConflictError} from './attachment-conflict.mjs';
+import {attachSessionWire,clearSessionWire} from './gwt-wire.mjs';
 const sessions=new WeakMap();
 export class SessionInterruptedError extends Error {
  constructor(reauthenticated,options={}){
@@ -14,7 +15,7 @@ export class SessionInterruptedError extends Error {
  }
 }
 export const sessionAuthentication=page=>sessions.get(page);
-export const sessionGeneration=page=>sessions.get(page)?.generation??'unmanaged';
+export function sessionGeneration(page){return sessions.get(page)?.generation??'unmanaged';}
 // Build diagnostic URLs from the configured origins and known routes. Never copy arbitrary URL
 // text: even a path segment, host, or SPA fragment can identify a client or contain a token.
 function sessionPage(page, target, tenant, oktaOrigin) {
@@ -67,7 +68,7 @@ export function attachAuthentication(page,reconnect,probe,connection=pageConnect
   try { Promise.resolve(onSessionDiagnostic({event, phase, trigger, ...location})).catch(()=>{}); }
   catch { /* A logging failure must not change session or write behavior. */ }
  };
- let expired=false,authenticationStatus,blocked,closed=false,generation=randomUUID();
+ let expired=false,authenticationStatus,blocked,closed=false,generation=randomUUID(),detachWire;
  const response=r=>{const u=new URL(r.url());if(u.origin===target.origin&&u.pathname.startsWith('/'+connection.tenant+'/')&&r.status()===401){expired=true;authenticationStatus=401;}};
  page.on('response',response);
  const browser = onSessionDiagnostic && page.context?.().browser?.();
@@ -95,7 +96,7 @@ export function attachAuthentication(page,reconnect,probe,connection=pageConnect
   async reauthenticate(phase='explicit',trigger='explicit',location=currentPage()){
    if(closed)throw Error('Session closed');
    // Invalidate all prepared payloads even if authentication subsequently fails.
-   generation=randomUUID();expired=true;
+   generation=randomUUID();clearSessionWire(page);expired=true;
    if(trigger !== 'explicit') report('session-interrupted',phase,trigger,location);
    report('reauth-started',phase,trigger,location);
    try{await reconnect();expired=false;authenticationStatus=undefined;blocked=undefined;}
@@ -128,11 +129,14 @@ export function attachAuthentication(page,reconnect,probe,connection=pageConnect
   },
   close(){
    closed=true;
+   detachWire?.();
    page.off('response',response);
    page.off('crash',crashed);
    page.off('close',pageClosed);
    browser?.off('disconnected',disconnected);
   },
  };
- sessions.set(page,state);return state;
+ sessions.set(page,state);
+ detachWire=attachSessionWire(page,connection.moduleBaseUrl);
+ return state;
 }

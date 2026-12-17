@@ -1,5 +1,6 @@
 import {pageConnection} from './connection.mjs';
 import {normalizeProfileAlias} from './client-profile.mjs';
+import {getSessionWire,readClientRecordHql} from './gwt-wire.mjs';
 import {withPageLock} from './page-lock.mjs';
 
 const nameLabels={firstName:'Client First Name',middleName:'Client Middle Name',lastName:'Client Last Name',suffix:'Client Suffix'};
@@ -98,6 +99,14 @@ export function createClientProfileUi({page}) {
     }
    }finally{await form.dispose();}
    await ready();
+   const wire=getSessionWire(page,base);
+   if(wire){
+    try{
+     const hqlValues=await readClientRecordHql(page,base,wire,clientId);
+     const wanted={...expected,...(normalizeAliasParentheses?{search_alias:normalizeProfileAlias(expected.search_alias)}:{}),sex};
+     if(Object.keys(wanted).every(k=>hqlValues[k]===wanted[k])){verified=true;return {values:hqlValues,choices:current.choices};}
+    }catch{}
+   }
    await open(clientId);const result=await read();if(result.values.sex!==sex||normalizeAliasParentheses&&result.values.search_alias!==normalizeProfileAlias(expected.search_alias))throw Error('Client Record save did not persist');verified=true;return result;
   }finally{if(!attempted||verified)await cancel();}
  });

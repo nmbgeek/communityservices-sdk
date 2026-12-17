@@ -21,6 +21,12 @@ export interface GwtEnrollmentExit {
   /** Exact active membership of the stored exit subgroup, or the single client when unset. */
   clientIds: readonly number[];
   enrollmentIds: readonly number[];
+  /** Validated Exit Data details read directly from SpEntryExit when available. */
+  exitDetails?: {
+    destinationOther: string | null;
+    reasonForLeavingOther: string | null;
+    rentalSubsidyType: string | null;
+  };
 }
 
 export interface GwtEnrollmentSnapshot {

@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {pageConnection, resolveUiConnection} from './connection.mjs';
+import {getSessionWire, openClientEntryExitTab} from './gwt-wire.mjs';
 import {withPageLock} from './page-lock.mjs';
 import {createPlaywrightGwtSession} from './playwright-session.mjs';
 
@@ -291,6 +292,9 @@ export function createExitDeletionUi({page}) {
       const input = normalize(raw);
       await guard();
       if (await dialogs.count()) fail('close-dialogs-before-deletion');
+      if (getSessionWire(page, connection.moduleBaseUrl)) {
+        await openClientEntryExitTab(page, connection.moduleBaseUrl, input.clientId);
+      }
       if (!await page.getByText(new RegExp(`^Client - \\(${input.clientId}\\)`)).isVisible()) fail('client-mismatch');
       const edit = control(`ClientEntryExitTab.editExit-imageLink_${input.enrollmentId}`);
       if (await edit.count() !== 1 || await edit.getAttribute('title') !== 'Edit Exit') fail('edit-exit-unavailable');
