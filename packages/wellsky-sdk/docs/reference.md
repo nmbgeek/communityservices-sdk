@@ -25,6 +25,14 @@ Runtime exports at the root: `SubassessmentRecordsetError`, `MobileAnswerPreflig
 
 ## Browser helpers
 
+A full `readEnrollment` navigates through the client chart and closes open dialogs.
+When editing multiple independent rows, call `enrollmentSession.readEnrollmentIdentity(target)`
+after the initial full read to check the same active client and enrollment, provider and
+enrollment type without closing the editor. It reads fresh server data using the existing
+page session and rejects a missing or changed context. Check the displayed client and
+row separately before each save. Use a full read outside the editor for membership,
+exit, review or revision checks. Custom readers may omit the identity method.
+
 Import from `@choiceapps/communityservices-sdk/browser` in server-side ESM. These helpers use the tenant supplied by your application. Browser interfaces require `playwright-core`; some orchestration helpers use REST plus injected UI ports rather than directly launching a browser.
 
 Runtime exports: `BusinessObjectsError`, `createBusinessObjectsInbox`, `AttachmentConflictError`, `CoordinatedEntryEventConflictError`, `EnrollmentWorkflowError`, `EnrollmentReadError`, `MemberEntryDateInputError`, `entryExitTypes`, `LoginError`, `SessionInterruptedError`, `createFileGwtMutationStore`, `createPlaywrightEnrollmentHelpers`, `createPlaywrightGwtSession`, `createCasePlanUi`, `createCasePlans`, `createClientCreator`, `createClientProfile`, `normalizeProfileAlias`, `validProfileNameCorrection`, `createClientProfileUi`, `createClientWorkflows`, `createCoordinatedEntryEventRecorder`, `createDateOfBirth`, `createDateOfBirthUi`, `createEnrollmentWorkflow`, `createHouseholdExitUi`, `createHouseholdUi`, `createHouseholds`, `createMemberEntryDatePort`, `createProgramDiscovery`, `createServiceRecorder`, `createServiceUi`, `getHouseholdOptions`, `getSsvfServiceRules`, `openEnrollmentSession`, `openUiSession`, `validateBirthDate`, `resolveUiConnection`.

@@ -149,12 +149,29 @@ export function createPlaywrightGwtSession({page,tenant,moduleBaseUrl}) {
     }
     return {source:'gwt-rpc',tenant,clientId,count:values.length,values};
   };
-  const readEnrollment=async target=>{
-    const model=await openTarget(target),householdClientIds=await householdIds(target);
+  // Only the wire context of a completed full read can support an in-editor check.
+  let lastEnrollment;
+  const readEntry=async target=>{
     const entries=await mapped(`SELECT e.entryExitId AS enrollmentId, e.clientId AS clientId, e.entryDate AS projectStartDate, e.groupId AS groupId, e.householdId AS householdId, e.providerId AS providerId, e.typeEntryExit.name AS enrollmentType FROM SpEntryExit AS e WHERE e.active = TRUE AND e.entryExitId = ${id(target.enrollmentId)} AND e.clientId = ${id(target.clientId)}`);
     if(entries.length!==1)throw Error('Enrollment missing');const entry=entries[0];
     if(entry.enrollmentId!==target.enrollmentId||entry.clientId!==target.clientId||!Number.isSafeInteger(entry.providerId)||entry.providerId<=0||typeof entry.enrollmentType!=='string'||!entry.enrollmentType.trim())throw Error('Enrollment context incomplete');
     if(entry.householdId!==null&&(!Number.isSafeInteger(entry.householdId)||entry.householdId<=0))throw Error('Invalid enrollment household ID');
+    return entry;
+  };
+  const readEnrollmentIdentity=async({clientId,enrollmentId})=>{
+    await guard();
+    const prior=lastEnrollment;
+    if(!wire||prior?.wire!==wire||prior.clientId!==clientId||prior.enrollmentId!==enrollmentId)
+      throw Error('A full read of the same enrollment is required');
+    const {providerId,enrollmentType}=await readEntry({clientId,enrollmentId});
+    await guard();
+    if(lastEnrollment!==prior||wire!==prior.wire)throw Error('Enrollment context changed');
+    return {tenant,clientId,enrollmentId,providerId,enrollmentType};
+  };
+  const readEnrollment=async target=>{
+    lastEnrollment=undefined;
+    const model=await openTarget(target),householdClientIds=await householdIds(target);
+    const entry=await readEntry(target);
     const members=entry.groupId===null?[{clientId:target.clientId,enrollmentId:target.enrollmentId}]:await mapped(`SELECT e.entryExitId AS enrollmentId, e.clientId AS clientId FROM SpEntryExit AS e WHERE e.active = TRUE AND e.client.active = TRUE AND e.groupId = ${literal(entry.groupId)}`);
     members.sort((a,b)=>a.clientId-b.clientId);
     const exitRows=await mapped(`SELECT e.entryExitId AS enrollmentId, e.clientId AS clientId, e.exitDate AS projectExitDate, e.destinationValue.name AS destination, e.destinationValue.code AS destinationCode, e.reasonLeavingValue.name AS reasonForLeaving, e.reasonLeavingValue.code AS reasonForLeavingCode, e.exitSubgroupId AS exitSubgroupId FROM SpEntryExit AS e WHERE e.active = TRUE AND e.client.active = TRUE AND ${entry.groupId===null?`e.entryExitId = ${id(target.enrollmentId)}`:`e.groupId = ${literal(entry.groupId)}`}`);
@@ -181,6 +198,7 @@ export function createPlaywrightGwtSession({page,tenant,moduleBaseUrl}) {
     }
     reviews.sort((a,b)=>a.reviewId-b.reviewId);
     const data={source:'gwt-rpc',tenant,sessionId,...target,projectStartDate:entry.projectStartDate,providerId:entry.providerId,enrollmentType:entry.enrollmentType,groupId:entry.groupId,grouped:entry.groupId!==null,householdId:entry.householdId,householdClientIds,members,exits,reviews};
+    lastEnrollment={wire,clientId:target.clientId,enrollmentId:target.enrollmentId};
     return {...data,revision:digest(model+JSON.stringify({...data,sessionId:undefined}))};
   };
   const chooseMembers=async(desired,implicitClientId,dialogButton,householdId)=>{
@@ -296,7 +314,7 @@ export function createPlaywrightGwtSession({page,tenant,moduleBaseUrl}) {
     try{await save.click();const result=await Promise.race([captured,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),15000);})]);if(!result)throw Error('Expected mutation was not captured');pending=digest(JSON.stringify({url:result.url,headers:result.headers,body:result.body}));return result;}
     finally{clearTimeout(timer);await page.unroute('**/service/**',handler);await ready();await closeDialogs();}
   };
-  return {connection:resolveUiConnection({tenant,moduleBaseUrl}),readEnrollment,listEnrollments,readPicklistOptions,readRaceEthnicity,prepare,async send(request){
+  return {connection:resolveUiConnection({tenant,moduleBaseUrl}),readEnrollment,readEnrollmentIdentity,listEnrollments,readPicklistOptions,readRaceEthnicity,prepare,async send(request){
     checkGeneration();const fingerprint=digest(JSON.stringify(request));if(!pending||fingerprint!==pending)throw Error('Only the newly prepared request can be sent once');pending=undefined;return post(request);
   }};
 }
