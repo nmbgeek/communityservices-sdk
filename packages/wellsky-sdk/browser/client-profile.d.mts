@@ -17,6 +17,8 @@ export type ClientProfileChanges=Partial<Omit<ClientRecordValues,'sex'>>&{sex?:C
 export interface ClientProfileUpdate {clientId:number;key:string;changes:ClientProfileChanges;/** Required for REST changes; Sex uses current UI audit context. */dateEffective?:string;}
 type ProfileNameChanges = Partial<Pick<ClientRecordValues,'firstName'|'middleName'|'lastName'|'suffix'>>;
 export interface ClientProfileUpdateOptions {
+ /** Single-use scope passed to read for this same label update. */
+ planningScope?:object;
  /** Keep a changed inherited alias when independently verifying every other field of a pending Sex save. */
  preserveChangedAlias?:boolean;
  /** Only with a confirmed name/alias validation rejection on this same operation. Allows one blank Sex save. */
@@ -41,7 +43,8 @@ export interface ClientProfileUpdateOptions {
  };
 }
 export interface ClientProfile {
- read(clientId:number):Promise<ClientProfileSnapshot&{clientId:number}>;
+ /** Optionally plan an immediate label update with a fresh opaque scope and matching update key. */
+ read(clientId:number,plan?:{key:string;scope:object}):Promise<ClientProfileSnapshot&{clientId:number}>;
  /** Same key/input/journal reconciles uncertain writes. Never automatically replays an update. */
  update(input:ClientProfileUpdate,options?:ClientProfileUpdateOptions):Promise<{clientId:number;key:string;outcome:'verified'|'already-present';values:ClientRecordValues}>;
 }

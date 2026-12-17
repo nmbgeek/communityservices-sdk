@@ -574,3 +574,9 @@ This verifies the tested standalone Standard path. It does not establish live be
 Each discovery verifies the exact active, operational provider. A missing or malformed direct lookup stops discovery. Within that discovery, phases using the same assessment code share the same dated definition. Preflight checks at the same client, form and instant share one answer read. Household coverage validates both the current intervals and the proposed change against one snapshot. The native membership check remains separate.
 
 For a new standard contact the recorder captures the existing rows after preparing answers and before journaling the write. Verification, recovery and later attempts always read again.
+
+## Household exit verification and discovery
+
+A household exit verifies each selected member before and after the shared exit save. Before each member assessment the SDK checks the live linked exits, that member’s reviews and their individual exit details. A target-only reader falls back to checking the entire household. The SDK checks every selected member again before completing a multi-person exit. A changed exit or an uncertain save blocks replay.
+
+When discovery requires a live picklist refresh in the same validation phase, the SDK keeps the just-validated client and program and fetches the current catalog. Separate phases, drift recovery and retries run their own checks.

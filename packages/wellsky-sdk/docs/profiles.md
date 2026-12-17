@@ -134,3 +134,9 @@ The DOB reader returns `dateOfBirth: null` for a genuinely absent date. In sandb
 ### Preserve an intervening alias edit
 
 For a pending Sex save, pass `preserveChangedAlias: true` to verify the original request when only the inherited alias changed. Both live views must agree twice and the journal must have comparison tags for every other protected field. A matching Sex is verified without a write. Set `aliasValidationRejected: true` only with a recorded name or alias validation rejection for this exact request. That permits one UI save for a still-blank Sex. This recovery never edits the alias or sends a REST update. A timeout alone cannot authorize another save.
+
+## Planning an immediate label update
+
+Optionally pass `{key, scope}` to `profile.read(clientId, {key, scope})` and use the same helper, update key and opaque object as `planningScope` in the update options. The helper can reuse its own form inspection for a new label change within five seconds. Use a new object for each operation.
+
+A fresh REST read checks identity, protected fields and agreement with the form before writing. A Sex save must verify the original selection in the live editor. Custom UI implementations must honor `requireUnchangedSex` when opting into this workflow. Retries, changed targets, expired plans, alias repairs and other updates use the normal inspection. Post-write verification stays independent.
