@@ -196,20 +196,36 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
   return snapshot;
  };
  const formCache=metadataCache===undefined?undefined:createFormMetadataCache({config:metadataCache,api,discovery,enrollmentSession,writeLabel,tenantScope,locationsByType,hash,date,fail});
+ // Keep the catalog's shape checks, normalization and system-provider exclusion
+ // for the single-provider route. Only list-only adapters need pagination.
+ const programFor=async providerId=>{
+  let reader=api;
+  if(typeof api.providers.get==='function'){
+   const response=await api.providers.get({path:{providerId}});
+   const values=toItems(response);
+   if(values.length!==1||values[0]?.providerId!==providerId||object(response)&&'count' in response&&response.count!==1)fail('active operational program required');
+   reader={providers:{list:async()=>({count:1,values})}};
+  }
+  const catalog=await readProgramCatalog(reader);
+  const providers=catalog.providers.filter(p=>p.providerId===providerId);
+  if(providers.length!==1)fail('active operational program required');
+  return providers[0];
+ };
  const discover=async(input,includeExit=false,{refreshPhase,legacy=false}={})=>{
   fields(input,['clientId','providerId','type','entryDate']);if(!positive(input.clientId)||!positive(input.providerId)||!entryExitTypes.includes(input.type))fail('client, provider and supported Entry/Exit type required');const at=date(input.entryDate);
   const locations=locationsByType[input.type];if(!locations||includeExit&&!locations.exit)fail(`assessment locations required for ${input.type}${includeExit?' including exit':''}`,{code:'ASSESSMENT_LOCATIONS_REQUIRED'});
   const client=toItems(await api.clients.get({path:{clientId:input.clientId}}));if(client.length!==1||client[0].clientId!==input.clientId||client[0].isActive===false)fail('active client required');
-  const catalog=await readProgramCatalog(api);const providers=catalog.providers.filter(p=>p.providerId===input.providerId);if(providers.length!==1)fail('active operational program required');
+  const provider=await programFor(input.providerId);
   if(formCache&&!legacy){
    const phases=includeExit?['entry','interim','exit']:['entry','interim'];
-   return {provider:providers[0],...await formCache.resolve(input,phases,refreshPhase)};
+   return {provider,...await formCache.resolve(input,phases,refreshPhase)};
   }
   const configuration=await discovery.getProviderAssessments({providerId:input.providerId});if(configuration.providerId!==input.providerId)fail('provider discovery mismatch');
-  const resolved={};
+  const resolved={},definitions=new Map();
   for(const phase of ['entry','interim',...(includeExit?['exit']:[])]){
    const matches=configuration.defaults.filter(d=>d.location===locations[phase]);if(matches.length!==1||matches[0].resolution!=='resolved'||!matches[0].assessment?.code)fail('program assessment default unresolved');
-   const assessment=matches[0].assessment;const definition=await api.assessments.getDefinition({clientId:input.clientId,assessmentCode:assessment.code,effectiveDate:at,refresh:true});
+   const assessment=matches[0].assessment;const definition=definitions.get(assessment.code)??await api.assessments.getDefinition({clientId:input.clientId,assessmentCode:assessment.code,effectiveDate:at,refresh:true});
+   definitions.set(assessment.code,definition);
    if(definition.tenant!==api.tenant||definition.assessmentCode!==assessment.code)fail('assessment metadata incomplete');
    resolved[phase]={assessment,definition};
   }
@@ -220,7 +236,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    if(picklistOptions?.clientId!==input.clientId)fail('picklist catalog client mismatch',{code:'PICKLIST_CATALOG_CONTEXT_MISMATCH'});
    for(const {definition}of Object.values(resolved))createCatalogWriteLabelResolver(definition,picklistOptions);
   }
-  return {provider:providers[0],...resolved,...(picklistOptions?{picklistOptions}:{})};
+  return {provider,...resolved,...(picklistOptions?{picklistOptions}:{})};
  };
  const changed=(refreshed,cause)=>{
   const error=new EnrollmentWorkflowError('assessment form changed; rebuild the plan from the refreshed discovery',{code:'FORM_REVISION_CHANGED',cause});
@@ -518,7 +534,8 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    const generic=async dateEffective=>observe(await api.assessments.get({path,query:{dateEffective}}));
    // An undated read omits rows dated after the server's current time, which can include this
    // assessment's own rows. Read at the later of now and the assessment instant.
-   const currentResponse=()=>generic(new Date(Math.max(Date.now(),Date.parse(at)+1000)).toISOString().slice(0,19)+'Z');
+   const currentInstant=()=>new Date(Math.max(Date.now(),Date.parse(at)+1000)).toISOString().slice(0,19)+'Z';
+   const currentResponse=()=>generic(currentInstant());
    const readCurrent=async()=>questions(await currentResponse());
    // A generic read at exactly the effective instant returns null for yes/no answers saved at
    // that instant; one second later returns them. Scalar preflight and verification use this.
@@ -588,14 +605,18 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    }
    if(!record||changedIntent)requireCurrent();
    const initial=questions(initialResponse);
-   if((!record||changedIntent)&&standardAnswers&&(plan.scalar.length||plan.yesNo.length||plan.race))assertStandardWritable(await readSaved());
-   if((!record||changedIntent)&&!standardAnswers&&plan.scalar.length)assertScalarInsertable(await readSaved());
-   const current=await readCurrent();
+   // This cache ends at preflight. Never share a read with reconciliation or verification.
+   let preflightSaved;
+   const savedForValidation=()=>preflightSaved??=readSaved();
+   if((!record||changedIntent)&&standardAnswers&&(plan.scalar.length||plan.yesNo.length||plan.race))assertStandardWritable(await savedForValidation());
+   if((!record||changedIntent)&&!standardAnswers&&plan.scalar.length)assertScalarInsertable(await savedForValidation());
+   const now=currentInstant();
+   const current=Date.parse(now)===Date.parse(at)+1000?await savedForValidation():questions(await generic(now));
    const roleFrom=rows=>rows.find(q=>q.virt_field_name==='HUD_RELATIONTOHOH');
    const initialRole=roleFrom(initial),currentHead=roleFrom(current);
    const carriesRole=allowConcurrentMemberEnrollments && entry && headQuestion &&
     plan.mandatory.some(m=>m.virt_field_name==='HUD_RELATIONTOHOH');
-   const savedRole=carriesRole?roleFrom(await readSaved()):undefined;
+   const savedRole=carriesRole?roleFrom(await savedForValidation()):undefined;
    const inherited=await verifyConcurrentEntryRoles({
     clientId:input.clientId,expectedHeadClientId:expectedHead,entry:allowConcurrentMemberEnrollments?entry:null,providerName:discovered.provider.providerName,
     question:headQuestion,observations:[{row:initialRole,asOf:restDate(at)},{row:currentHead,asOf:Math.max(Date.now(),restDate(at))},{row:savedRole,asOf:restDate(at)+1000}],
@@ -1155,7 +1176,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    const readTarget=async(target,options)=>validateSnapshot(await enrollmentSession.readEnrollment(target),target,options);
    // The original head must cover every member's enrollment interval. A household
    // designation alone is insufficient once that person's program enrollment ends.
-   const validateHeadCoverage=async(projected=false)=>{
+   const validateHeadCoverage=async(checkProjection=false)=>{
     const enrollmentId=catalog[input.headClientId]?.enrollmentId??record?.members[input.headClientId]?.enrollmentId;
     if(!enrollmentId){if(kind==='entry')return;fail('invalid enrollment data: enrollment has no head of household');}
     const snapshot=await readTarget({clientId:input.headClientId,enrollmentId},{partial:!record?.attached&&(kind==='entry'||kind==='addition')});
@@ -1165,12 +1186,16 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      if(exits?.length!==1||exits[0].projectExitDate!==null&&!Number.isFinite(restDate(exits[0].projectExitDate)))fail('authoritative head of household exit dates required');
      return {clientId:member.clientId,start:restDate(catalog[member.clientId]?.entryDate??context.entryDate),end:exits[0].projectExitDate===null?Infinity:restDate(exits[0].projectExitDate)};
     });
-    if(projected&&kind==='exit')for(const member of intervals)if(ids.includes(member.clientId))member.end=restDate(input.exitDate);
-    if(projected&&kind==='addition')for(const clientId of ids)if(!intervals.some(m=>m.clientId===clientId))intervals.push({clientId,start:restDate(input.entryDate),end:Infinity});
-    const head=intervals.find(m=>m.clientId===input.headClientId);
-    if(intervals.some(m=>m.start<head.start||m.end>head.end))fail('invalid enrollment data: member enrollment would exist without an enrolled head of household; the original head must remain enrolled through every member exit; reconcile the data or exit all members and create a fresh enrollment');
+    const assertCoverage=()=>{
+     const head=intervals.find(m=>m.clientId===input.headClientId);
+     if(intervals.some(m=>m.start<head.start||m.end>head.end))fail('invalid enrollment data: member enrollment would exist without an enrolled head of household; the original head must remain enrolled through every member exit; reconcile the data or exit all members and create a fresh enrollment');
+    };
+    assertCoverage();
+    if(!checkProjection)return;
+    if(kind==='exit')for(const member of intervals)if(ids.includes(member.clientId))member.end=restDate(input.exitDate);
+    if(kind==='addition')for(const clientId of ids)if(!intervals.some(m=>m.clientId===clientId))intervals.push({clientId,start:restDate(input.entryDate),end:Infinity});
+    if(kind==='exit'||kind==='addition')assertCoverage();
    };
-   await validateHeadCoverage();
    await validateHeadCoverage(true);
    const toMember=m=>['entry','addition'].includes(kind)?{key:memberKey(input.key,m.clientId),clientId:m.clientId,providerId:context.providerId,type:context.type,entryDate:context.entryDate,assessment:m.assessment}:{key:memberKey(input.key,m.clientId),enrollmentKey:memberKey(catalog[m.clientId].entryKey,m.clientId),clientId:m.clientId,...(kind==='exit'?{exitDate:input.exitDate}:{reviewDate:input.reviewDate,...(amending?{amendReview:m.amendReview}:{})}),assessment:m.assessment};
    // Validate every member before any record mutation. The same client locks cover

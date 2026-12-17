@@ -568,3 +568,9 @@ See the [public-import example](../examples/enrollment-deletion.mts) and [declar
 A live sandbox check deleted one open, standalone Standard enrollment through the built-in UI port. The UI emitted exactly one `deleteEntryExit` request. Fresh counted GWT reads showed one fewer active enrollment, preserved the client's other enrollment, and the deleted record's trash icon was absent. Recreating the helper with the same journal and key returned `already-deleted` without another delete request. Preparation checks confirmed the actual popup uses `role="alertdialog"`, the title "Please Confirm", the numbered prompt, and Yes/No controls.
 
 This verifies the tested standalone Standard path. It does not establish live behavior for household-linked records, other Entry / Exit types, exited records, or shelter-linked deletion. Local regressions cover interrupted responses, failed reads, mismatched context, changed intent, persistent journals, and confirmation refusal.
+
+## Enrollment read boundaries
+
+Each discovery verifies the exact active, operational provider. A missing or malformed direct lookup stops discovery. Within that discovery, phases using the same assessment code share the same dated definition. Preflight checks at the same client, form and instant share one answer read. Household coverage validates both the current intervals and the proposed change against one snapshot. The native membership check remains separate.
+
+For a new standard contact the recorder captures the existing rows after preparing answers and before journaling the write. Verification, recovery and later attempts always read again.
