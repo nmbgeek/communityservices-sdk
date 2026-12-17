@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.19.0 - 2026-12-17
+
+- Verify every visible Edit Exit Data caption before confirming exit deletion, add opt-in per-member confirmation (`confirmLinkedMembers`) for dated linked exits, tolerate explicitly blank retired lookups on untouched Entry correction rows, and scope Entry correction schema checks to edited subassessments (#37).
+- Add opt-in read-only verification for an interrupted Client Record Sex save after a curly apostrophe is removed from First Name (`verifySexAfterApostropheRemoval`) (#38).
+- Add opt-in restoration of stripped partial SSN `X` placeholders (`restorePartialSsnAfterSex`) and explicit operator clearing of stripped three-digit prefixes (`clearStrippedPartialAfterSex`) after a Client Record Sex save (#39).
+- Broaden `normalizeProfileAlias` (used by `normalizeAliasParentheses`) to keep ASCII letters, digits and hyphens, strip combining marks and apostrophes, replace word separators with hyphens, and allow an empty result (#40).
+- Add opt-in preservation of an intervening inherited alias change when reconciling a pending Sex save (`preserveChangedAlias`, `aliasValidationRejected`) (#41).
+- Allow amending a verified standalone or household Interim Review at its original instant under a new workflow key (`amendReview`) without creating a second review (#42).
+- Reduce redundant enrollment discovery, household head coverage and contact baseline reads by using exact provider lookups, sharing phase definitions within a discovery and sharing equivalent-instant preflight answer reads (#43).
+- Reduce repeated household exit detail inspections to linear passes, reuse validated client/provider context during lookup catalog refreshes, and add single-use Client Record `planningScope` inspection reuse for immediate label updates (#44).
+- Add `readEnrollmentIdentity` on the browser enrollment reader to recheck active client, enrollment, provider and type without closing an open Entry editor (#45).
+
 ## 0.18.3 - 2026-12-05
 
 - Resume a standard Entry row correction after a recorded HTTP 401 on deactivation. Same-key retries reuse the verified replacement (#34).
