@@ -116,3 +116,17 @@ const unknownEntryTypePlan:MemberEntryDatePlan={providerId:1,type:'Unknown',entr
 const memberInputError=new MemberEntryDateInputError('invalid input');
 const noMemberWrite:false=memberInputError.committed;
 void unknownEntryTypePlan;void noMemberWrite;
+
+import {createSessionMode,SessionModeError,type SessionModeSnapshot} from '../browser/index.mjs';
+const sessionMode=createSessionMode({page:session.page});
+const modeSnap:SessionModeSnapshot=await sessionMode.inspect();
+void modeSnap;
+void sessionMode.shadowUser({username:'synthetic'});
+void sessionMode.shadowUser({userId:1});
+void sessionMode.clearShadowMode();
+void sessionMode.enterDataAs({providerId:1});
+void sessionMode.enterDataAs({providerName:'Synthetic Provider'});
+void sessionMode.clearEnterDataAs();
+void sessionMode.withContext({shadow:{username:'synthetic'},enterDataAs:{providerId:1}},async active=>active.enterDataAsProvider);
+const modeErr=new SessionModeError('ENTER_DATA_AS_UNAVAILABLE','unavailable');
+void modeErr.code;

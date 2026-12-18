@@ -126,3 +126,4 @@ export type {UiConnection,UiConnectionOptions} from './connection.mjs';
 export * from './race-ethnicity.mjs';
 
 export * from './business-objects.mjs';
+export * from './session-mode.mjs';

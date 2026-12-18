@@ -52,3 +52,4 @@ export {resolveUiConnection} from './connection.mjs';
 export {createRaceEthnicity,RaceEthnicityError} from './race-ethnicity.mjs';
 
 export * from './business-objects.mjs';
+export {createSessionMode,SessionModeError} from './session-mode.mjs';

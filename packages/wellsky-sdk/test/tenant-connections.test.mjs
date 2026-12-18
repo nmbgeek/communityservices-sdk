@@ -6,7 +6,7 @@ import {WellSkyClient} from '@choiceapps/communityservices-sdk';
 import {WellSkyClient as V2} from '@choiceapps/communityservices-sdk/v2';
 
 const base = tenant => `https://wscs.wellsky.com/${tenant}/com.bowmansystems.sp5.core.ServicePoint/`;
-const uiFactories = ['createCasePlanUi','createClientProfileUi','createClientWorkflows','createDateOfBirthUi','createHouseholdExitUi','createHouseholdUi','createNeedUi','createProgramDiscovery','createServiceUi','createShelterUi','createShelterInventory'];
+const uiFactories = ['createCasePlanUi','createClientProfileUi','createClientWorkflows','createDateOfBirthUi','createHouseholdExitUi','createHouseholdUi','createNeedUi','createProgramDiscovery','createServiceUi','createSessionMode','createShelterUi','createShelterInventory'];
 
 test('browser exports contain only the current API', () => {
     assert.equal(Object.keys(browser).some(name => /training/i.test(name)), false);

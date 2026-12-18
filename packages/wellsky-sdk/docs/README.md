@@ -34,6 +34,7 @@ Then read [REST configuration](rest-client.md) for authentication and tenant con
 | Understand shelter stays and enrollment coverage | [Shelters](shelters.md) | Household check-in/checkout, enrollment guards, and retry protection |
 | Report shelter inventory and vacancies | [Shelter inventory](shelter-inventory.md) | Unit lists, named beds, occupants, holds, overflow, and bounded complete snapshots |
 | Upload attachments or write goal case notes | [Files and notes](files-and-notes.md) | [Browser contracts](../browser/index.d.mts) |
+| Shadow a user or switch Enter Data As (EDA) | [Session modes](session-mode.md) | [Session mode contract](../browser/session-mode.d.mts) |
 | Supply a custom GWT session | [Session adapter](browser-session.md#experimental-gwt-enrollment-helpers) | [Adapter contract](../examples/gwt-enrollment-session.ts) |
 | Recover an interrupted write | [Troubleshooting](troubleshooting.md) | Keep the original request and journal |
 

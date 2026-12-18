@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.22.0 - 2026-12-18
+
+- Add `createSessionMode` and `SessionModeError` to `@choiceapps/communityservices-sdk/browser` for inspecting and switching WellSky **Shadow Mode** (`shadowUser`, `clearShadowMode`) and **Enter Data As / EDA** (`enterDataAs`, `clearEnterDataAs`), plus scoped automatic restoration via `withContext({ shadow?, enterDataAs? }, work)`.
+- Document Shadow Mode vs. Enter Data As role rules and sandbox-verified service transaction field differences across Standard, PATH (`pathInformation.typeOfPathFundedService`, 13 HUD 4.14 options), and SSVF providers in [docs/session-mode.md](docs/session-mode.md).
+
 ## 0.21.0 - 2026-12-18
 
 - Add batched multi-member `readEnrollmentCohort` on the Playwright enrollment session and use it across household interim and exit workflows to read an entire household in O(1) GWT-RPC round trips instead of per-member loops.
