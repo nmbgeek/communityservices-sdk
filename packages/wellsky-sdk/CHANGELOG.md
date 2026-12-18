@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.2 - 2026-12-18
+
+- Re-publish `0.24.1` changes for public npm after a transient registry timeout on `v0.24.1`.
+
 ## 0.24.1 - 2026-12-18
 
 - Detect off-origin pages (such as an aborted WellSky logout redirect) and visible `Continue Session?` prompts in `session.ensureAuthenticated()` preflight so long-lived workers recover cleanly before starting a job.
