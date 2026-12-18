@@ -152,9 +152,13 @@ const session = await openEnrollmentSession({
 Sessions returned by the headless helpers retain the same `page` and `context` across reauthentication. Enrollment helpers, service UI, program discovery, attachments and exit helpers built from that managed page check authentication under the shared page lock before each browser operation. A visible login form or an HTTP 401 from the configured tenant triggers reauthentication using the same credentials and recovery journal. WellSky can also return HTTP 500 while leaving an expired dashboard visible. After an unclassified operation failure, the helper opens a separate read-only page to check authentication; it reconnects only if that page shows the login form. An inconclusive probe leaves the original error intact. Authentication failures block further automatic attempts until explicitly resolved.
 
 ```js
-await session.ensureAuthenticated(); // Reconnect only when expiry has been detected.
-await session.reauthenticate();      // Explicit reconnect, serialized with browser operations.
+await session.ensureAuthenticated();                     // Reconnect only when expiry has been detected.
+await session.ensureAuthenticated({maxIdleMs: 900_000}); // Probe the server if idle >= 15 min, reconnecting if expired.
+await session.keepAlive();                               // Read-only ping; marks expired without logging in while idle.
+await session.reauthenticate();                          // Explicit reconnect, serialized with browser operations.
 ```
+
+When Okta SSO (`WELLSKY_OKTA_ORIGIN`) is configured, reauthentication clears only the WellSky host's cookies so an active in-memory Okta session can re-establish WellSky silently without re-entering the password or TOTP factor, falling back to full sign-in if the Okta session itself has expired. `keepAlive()` pings WellSky read-only without navigating or triggering a login if the session has already expired; if it observes expiry, it marks the session so the next `ensureAuthenticated()` or browser operation refreshes before starting work.
 
 Confirmed attachment conflicts retain `AttachmentConflictError` and their `reason` without an authentication probe or reconnect. Authentication cannot resolve changed attachment identity, content, or intent. See [attachment recovery](files-and-notes.md). The next operation still performs normal authentication preflight.
 

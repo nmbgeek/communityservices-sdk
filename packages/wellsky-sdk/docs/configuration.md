@@ -67,7 +67,7 @@ HMIS_UI_PASSWORD_RECOVERY_DIR=/private/application/password-recovery
 
 The recovery directory defaults to `~/.wellsky-sdk/password-recovery`. Its journal is separate from workflow mutation journals. The default temporary suffix is `!`. Read [password recovery](browser-session.md#expired-ui-passwords) before enabling an account: the helper changes an expired password and then attempts to restore the original. REST credentials can differ from these UI credentials.
 
-No browser binary is bundled. The browser helper uses a fresh context, configured tenant URL, and a dedicated page. Sessions expose `ensureAuthenticated`, `reauthenticate`, and `close`. Close the session in `finally`.
+No browser binary is bundled. The browser helper uses a fresh context, configured tenant URL, and a dedicated page. Sessions expose `ensureAuthenticated`, `keepAlive`, `reauthenticate`, and `close`. Close the session in `finally`.
 
 ## Tenant connections
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.0 - 2026-12-18
+
+- Preserve Okta IdP cookies across WellSky reauthentication by scoping `clearCookies` to the WellSky host when `WELLSKY_OKTA_ORIGIN` is configured, allowing silent Okta SSO re-entry without re-entering password or TOTP while falling back to full sign-in if the Okta session itself expired.
+- Add `session.keepAlive()` on managed browser sessions to ping WellSky read-only without navigating or triggering a login when already expired (marking expiry so the next active operation refreshes cleanly).
+- Add optional `{ probe?: boolean; maxIdleMs?: number }` to `session.ensureAuthenticated()` with passive `lastVerifiedAt` tracking so long-lived workers can detect and silently refresh idle-expired WellSky sessions before starting a job.
+
 ## 0.23.0 - 2026-12-18
 
 - Execute `createClientProfileUi().updateSex` directly via fresh-DTO `ClientService.getClient` + `ClientService.updateClient` GWT-RPC (with cross-object backreference inlining and fail-closed UI fallback for unsafe name/alias characters or validation alerts).

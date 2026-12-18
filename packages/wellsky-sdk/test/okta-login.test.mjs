@@ -30,7 +30,7 @@ const chromePath = process.env.WELLSKY_TEST_CHROME;
 const button = '<button type="submit">Continue</button>';
 const widget = (action, fields) => `<main id="okta-sign-in"><form method="POST" action="/${action}">${fields}${button}</form></main>`;
 
-async function withFixture({idp = origin, seed = secret, delayedStartup = false, labelledFactors = false, dashboard = 'plain'} = {}, run) {
+async function withFixture({idp = origin, seed = secret, delayedStartup = false, labelledFactors = false, dashboard = 'plain', idpSso = false} = {}, run) {
   const {chromium} = await import('playwright-core');
   const temp = await mkdtemp(join(tmpdir(), 'wellsky-okta-'));
   const browser = await chromium.launch({executablePath: chromePath});
@@ -48,6 +48,14 @@ async function withFixture({idp = origin, seed = secret, delayedStartup = false,
       if (url.pathname.endsWith('/startup')) {
         await new Promise(resolve => setTimeout(resolve, 300));
         return route.fulfill({body:'Ready'});
+      }
+      if (url.pathname.endsWith('/service/MetaQueryService')) {
+        const authed = (await req.headerValue('cookie'))?.includes('fixtureAuth=1');
+        return route.fulfill({
+          status: authed ? 200 : 500,
+          contentType: authed ? 'application/json' : 'text/html',
+          body: authed ? '//OK[0,[],0,7]' : '<!doctype html><html><body>Expired</body></html>',
+        });
       }
       if (url.searchParams.has('verified') || (url.pathname.endsWith('/index.html') && (await req.headerValue('cookie'))?.includes('fixtureAuth=1'))) {
         const hash = dashboard === 'plain' ? '#mainPage' : '#mainPage;';
@@ -69,7 +77,12 @@ async function withFixture({idp = origin, seed = secret, delayedStartup = false,
       }
     } else if (url.origin === origin) {
       actions.push(url.pathname);
-      if (url.pathname === '/identify') html = widget('password', '<input name="identifier">');
+      const idpAuthed = idpSso && (await req.headerValue('cookie'))?.includes('idpSession=1');
+      if (url.pathname === '/identify') {
+        html = idpAuthed
+          ? `<script>location.href='${app}application?verified'</script>`
+          : widget('password', '<input name="identifier">');
+      }
       if (url.pathname === '/password' && body.get('identifier') === 'synthetic-user') {
         html = widget('factor', '<input name="credentials.passcode" type="password">');
       }
@@ -80,7 +93,7 @@ async function withFixture({idp = origin, seed = secret, delayedStartup = false,
       }
       if (url.pathname === '/totp') html = widget('verify', '<input name="credentials.passcode">');
       if (url.pathname === '/verify' && [Date.now(), Date.now() - 30_000].some(time => totpCode(secret, time) === body.get('credentials.passcode'))) {
-        html = `<script>location.href='${app}application?verified'</script>`;
+        html = `<script>${idpSso ? "document.cookie='idpSession=1; path=/';" : ''}location.href='${app}application?verified'</script>`;
       }
     } else {
       assert.fail('Untrusted origin reached the fixture');
@@ -175,6 +188,58 @@ test('a dashboard-like fragment or loading screen cannot complete sign-in', {ski
         await session.page.evaluate(([hash,text])=>{ location.hash=hash; document.body.textContent=text; }, [hash,text]);
         await assert.rejects(waitForLogin(session.page,200),{name:'TimeoutError'});
       }
+    } finally { await session.close(); }
+  });
+});
+
+test('Okta reauthentication preserves IdP cookies for silent SSO and falls back when IdP session expires', {skip: !chromePath}, async () => {
+  await withFixture({idpSso: true}, async (options, actions) => {
+    const session = await openUiSession(options);
+    try {
+      const fullLogin = ['/identify', '/password', '/factor', '/totp', '/verify'];
+      assert.deepEqual(actions, fullLogin);
+
+      // WellSky session expires while Okta IdP session stays warm -> silent SSO (no password/TOTP).
+      await session.reauthenticate();
+      assert.deepEqual(actions, [...fullLogin, '/identify']);
+
+      // When the IdP session itself expires, reauthentication falls back cleanly to full MFA.
+      await session.context.clearCookies({domain: new URL(origin).hostname});
+      await session.reauthenticate();
+      assert.deepEqual(actions, [...fullLogin, '/identify', ...fullLogin]);
+    } finally { await session.close(); }
+  });
+});
+
+test('keepAlive refreshes active sessions without logging in on expiry, and ensureAuthenticated probes idle expiry proactively', {skip: !chromePath}, async () => {
+  await withFixture({idpSso: true}, async (options, actions) => {
+    const session = await openUiSession(options);
+    try {
+      const fullLogin = ['/identify', '/password', '/factor', '/totp', '/verify'];
+      assert.deepEqual(actions, fullLogin);
+
+      // Active session: keepAlive succeeds with zero re-login.
+      assert.deepEqual(await session.keepAlive(), {alive: true, status: 200});
+      assert.deepEqual(actions, fullLogin);
+
+      // Expire only the WellSky host cookie (dashboard DOM remains open, simulating idle timeout).
+      await session.context.clearCookies({domain: new URL(app).hostname});
+
+      // keepAlive reports expired WITHOUT re-logging in while idle.
+      assert.deepEqual(await session.keepAlive(), {alive: false});
+      assert.deepEqual(actions, fullLogin);
+
+      // Next real operation's ensureAuthenticated immediately sees the marked expiry and uses silent Okta SSO.
+      await session.ensureAuthenticated();
+      assert.deepEqual(actions, [...fullLogin, '/identify']);
+      assert.deepEqual(await session.keepAlive(), {alive: true, status: 200});
+
+      // Expire WellSky host cookie again without calling keepAlive; maxIdleMs/probe proactively detects and refreshes.
+      await session.context.clearCookies({domain: new URL(app).hostname});
+      await session.ensureAuthenticated({maxIdleMs: 60_000});
+      assert.deepEqual(actions, [...fullLogin, '/identify']); // Not yet idle >= 60s -> no probe.
+      await session.ensureAuthenticated({probe: true});
+      assert.deepEqual(actions, [...fullLogin, '/identify', '/identify']); // Proactive probe -> silent Okta SSO.
     } finally { await session.close(); }
   });
 });

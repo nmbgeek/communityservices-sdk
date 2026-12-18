@@ -68,8 +68,8 @@ export function attachAuthentication(page,reconnect,probe,connection=pageConnect
   try { Promise.resolve(onSessionDiagnostic({event, phase, trigger, ...location})).catch(()=>{}); }
   catch { /* A logging failure must not change session or write behavior. */ }
  };
- let expired=false,authenticationStatus,blocked,closed=false,generation=randomUUID(),detachWire;
- const response=r=>{const u=new URL(r.url());if(u.origin===target.origin&&u.pathname.startsWith('/'+connection.tenant+'/')&&r.status()===401){expired=true;authenticationStatus=401;}};
+ let expired=false,expiredSignal='tenant-401',authenticationStatus,blocked,closed=false,generation=randomUUID(),detachWire,lastVerifiedAt=Date.now();
+ const response=r=>{const u=new URL(r.url());if(u.origin===target.origin&&u.pathname.startsWith('/'+connection.tenant+'/')){if(r.status()===401){expired=true;expiredSignal='tenant-401';authenticationStatus=401;}else if(r.status()===200&&!expired&&u.pathname.includes('/service/')){lastVerifiedAt=Date.now();}}};
  page.on('response',response);
  const browser = onSessionDiagnostic && page.context?.().browser?.();
  let terminal = false;
@@ -88,8 +88,11 @@ export function attachAuthentication(page,reconnect,probe,connection=pageConnect
  browser?.on('disconnected',disconnected);
  const state={
   get generation(){return generation;},
+  get lastVerifiedAt(){return lastVerifiedAt;},
+  markAlive(){if(!expired)lastVerifiedAt=Date.now();},
+  markExpired(status,signal='session-probe'){expired=true;expiredSignal=signal;if(status!==undefined)authenticationStatus=status;},
   async expirationSignal(){
-   if(expired)return 'tenant-401';
+   if(expired)return expiredSignal;
    if(await page.locator('[id="formfield-login"]:visible, [id="formfield-password"]:visible').count())return 'login-prompt';
   },
   async isExpired(){return Boolean(await state.expirationSignal());},
@@ -99,7 +102,7 @@ export function attachAuthentication(page,reconnect,probe,connection=pageConnect
    generation=randomUUID();clearSessionWire(page);expired=true;
    if(trigger !== 'explicit') report('session-interrupted',phase,trigger,location);
    report('reauth-started',phase,trigger,location);
-   try{await reconnect();expired=false;authenticationStatus=undefined;blocked=undefined;}
+   try{await reconnect();expired=false;authenticationStatus=undefined;blocked=undefined;lastVerifiedAt=Date.now();}
    catch(error){blocked=error;report('reauth-failed',phase,trigger,currentPage());throw error;}
    report('reauth-succeeded',phase,trigger,currentPage());
   },

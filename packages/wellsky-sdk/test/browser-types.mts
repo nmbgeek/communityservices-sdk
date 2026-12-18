@@ -23,6 +23,10 @@ const recoveryOutcome:'restored-original'|'not-needed'=session.passwordRecovery;
 void recoveryOutcome;
 
 void session.ensureAuthenticated();
+void session.ensureAuthenticated({probe:true});
+void session.ensureAuthenticated({maxIdleMs:900_000});
+const keepAliveCheck:Promise<import('@choiceapps/communityservices-sdk/browser').KeepAliveResult>=session.keepAlive();
+void keepAliveCheck;
 void session.reauthenticate();
 void openEnrollmentSession({tenant:"tenant-a",chromium,store,passwordRecovery:false});
 void openEnrollmentSession({tenant:"tenant-a",chromium,store,passwordRecovery:{appendCharacter:'!'}});

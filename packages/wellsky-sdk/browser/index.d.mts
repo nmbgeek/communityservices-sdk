@@ -24,7 +24,17 @@ export class LoginError extends Error {
   readonly stage:string;
   readonly recoveryStage?:string;
 }
-export interface UiSession {readonly connection:UiConnection;browser: Browser;context: BrowserContext;page: Page;passwordRecovery:'restored-original'|'not-needed';ensureAuthenticated():Promise<void>;reauthenticate():Promise<void>;close():Promise<void>;}
+export interface EnsureAuthenticatedOptions {
+  /** Force a read-only server check even if no 401 or login prompt was seen yet. */
+  probe?: boolean;
+  /** Run a read-only server check when idle for at least this many milliseconds since the last verified response. */
+  maxIdleMs?: number;
+}
+export interface KeepAliveResult {
+  alive: boolean;
+  status?: number;
+}
+export interface UiSession {readonly connection:UiConnection;browser: Browser;context: BrowserContext;page: Page;passwordRecovery:'restored-original'|'not-needed';ensureAuthenticated(options?:EnsureAuthenticatedOptions):Promise<void>;keepAlive():Promise<KeepAliveResult>;reauthenticate():Promise<void>;close():Promise<void>;}
 export interface PlaywrightGwtOptions {page:Page;tenant:string;moduleBaseUrl:string;}
 export interface PlaywrightEnrollmentSnapshot extends GwtEnrollmentSnapshot {providerId:number;enrollmentType:string;exits:readonly GwtEnrollmentExit[];groupId?:number|string|null;grouped?:boolean;householdId?:number|null;}
 export interface EnrollmentListRow {

@@ -6,7 +6,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createFileGwtMutationStore} from './file-store.mjs';
 import {attachAuthentication} from './session-authentication.mjs';
-import {attachSessionWire} from './gwt-wire.mjs';
+import {attachSessionWire,buildMappedRequest,getSessionWire,postGwtRpc} from './gwt-wire.mjs';
 import {completeOktaLogin,readOktaOrigin} from './okta-login.mjs';
 import {withPageLock} from './page-lock.mjs';
 import {waitForLogin,submitExpiredPassword,restoreOriginalPassword,probeAuthentication} from './password-recovery.mjs';
@@ -19,6 +19,7 @@ export class LoginError extends Error {
  }
 }
 const stages=new Set(['temporary-attempted','temporary-active','temporary-verification-attempted','restore-attempted','restored','original-verification-attempted','original-verified']);
+const KEEP_ALIVE_HQL="SELECT v.picklistValueId AS id FROM SpPicklistValue AS v WHERE v.active = TRUE AND v.code = 'EEPOINTINTIME_INTERIM'";
 
 /** Fresh headless application context. Recovery defaults on and never retries an uncertain password write.
  * Credentials stay in memory; the original .env is unchanged. Share the recovery store across callers. */
@@ -26,12 +27,65 @@ export async function openUiSession(options) {
  const connection=resolveUiConnection(options);
  options={...options,...connection};
  const {oktaOrigin,...session}=await loginUiSession(options);
+ const probeTimeout=Math.min(options.timeoutMs??90000,15000);
  const auth=attachAuthentication(session.page,async()=>{
   const refreshed=await loginUiSession(options,session);
   session.passwordRecovery=refreshed.passwordRecovery;
- },()=>probeAuthentication(session.context,connection.moduleBaseUrl,Math.min(options.timeoutMs??90000,15000)),connection,{oktaOrigin,onSessionDiagnostic:options.onSessionDiagnostic});
+ },()=>probeAuthentication(session.context,connection.moduleBaseUrl,probeTimeout),connection,{oktaOrigin,onSessionDiagnostic:options.onSessionDiagnostic});
+ const checkAlive=async()=>{
+  const signal=await auth.expirationSignal();
+  if(signal)return {alive:false,signal};
+  const wire=getSessionWire(session.page,connection.moduleBaseUrl);
+  if(wire){
+   try{
+    const req=buildMappedRequest(connection.moduleBaseUrl,wire,KEEP_ALIVE_HQL,5,0);
+    const res=await postGwtRpc(session.page,req,probeTimeout);
+    if(res.status===200&&typeof res.body==='string'&&res.body.startsWith('//OK')){
+     auth.markAlive();
+     return {alive:true,status:200};
+    }
+    if(res.status===401){
+     auth.markExpired(401,'tenant-401');
+     return {alive:false,status:401,signal:'tenant-401'};
+    }
+    const loginPrompt=await probeAuthentication(session.context,connection.moduleBaseUrl,probeTimeout);
+    if(loginPrompt){
+     auth.markExpired(res.status,'session-probe');
+     return {alive:false,status:res.status,signal:'session-probe'};
+    }
+    auth.markAlive();
+    return {alive:true,status:200};
+   }catch{
+    // Fall through to a read-only navigation probe if the in-page RPC failed transiently.
+   }
+  }
+  const loginPrompt=await probeAuthentication(session.context,connection.moduleBaseUrl,probeTimeout);
+  if(loginPrompt){
+   auth.markExpired();
+   return {alive:false,signal:'session-probe'};
+  }
+  auth.markAlive();
+  return {alive:true,status:200};
+ };
  const close=session.close;
- session.ensureAuthenticated=()=>withPageLock(session.page,async()=>{});
+ session.ensureAuthenticated=async(checkOptions)=>{
+  if(checkOptions!==undefined&&(!checkOptions||typeof checkOptions!=='object'||Array.isArray(checkOptions)))throw TypeError('ensureAuthenticated options must be an object');
+  const probe=checkOptions?.probe===true;
+  const maxIdleMs=checkOptions?.maxIdleMs;
+  if(maxIdleMs!==undefined&&(typeof maxIdleMs!=='number'||!Number.isFinite(maxIdleMs)||maxIdleMs<0))throw TypeError('ensureAuthenticated maxIdleMs must be a non-negative number');
+  const beforeGen=auth.generation;
+  await withPageLock(session.page,async()=>{
+   if(auth.generation!==beforeGen)return;
+   if(probe||(maxIdleMs!==undefined&&Date.now()-auth.lastVerifiedAt>=maxIdleMs)){
+    const status=await checkAlive();
+    if(!status.alive)await auth.reauthenticate('preflight',status.signal??'session-probe');
+   }
+  });
+ };
+ session.keepAlive=()=>withPageLock(session.page,async()=>{
+  const result=await checkAlive();
+  return result.status===undefined?{alive:result.alive}:{alive:result.alive,status:result.status};
+ },{authentication:false});
  session.reauthenticate=()=>withPageLock(session.page,()=>auth.reauthenticate(),{authentication:false});
  session.close=()=>withPageLock(session.page,async()=>{auth.close();await close();},{authentication:false});
  return session;
@@ -72,7 +126,11 @@ async function loginUiSession({chromium,tenant,moduleBaseUrl,envFile='.env',exec
    stage='launch';browser??=await chromium.launch({headless:true,chromiumSandbox:true,...(executablePath?{executablePath}:{})});
    const login=async(password,fresh=false)=>{
     const reuse=existing&&!usedExisting&&!fresh;
-    if(reuse){usedExisting=true;await existing.context.clearCookies();}
+    if(reuse){
+     usedExisting=true;
+     if(oktaOrigin)await existing.context.clearCookies({domain:target.hostname});
+     else await existing.context.clearCookies();
+    }
     const context=reuse?existing.context:await browser.newContext({viewport:{width:1280,height:900}});
     if(existing&&!reuse)extraContexts.push(context);
     if(!reuse)await context.route('**/*',async route=>{
