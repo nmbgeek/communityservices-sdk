@@ -248,7 +248,14 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
   const provider=await programFor(input.providerId,runCache);
   if(formCache&&!legacy){
    const phases=includeExit?['entry','interim','exit']:['entry','interim'];
-   return {provider,...await formCache.resolve(input,phases,refreshPhase)};
+   const resolveForms=()=>formCache.resolve(input,phases,refreshPhase);
+   if(runCache?.formResolutions&&!refreshPhase){
+    const cacheKey=JSON.stringify([input.providerId,input.type,at,phases]);
+    let pending=runCache.formResolutions.get(cacheKey);
+    if(!pending){pending=resolveForms().catch(error=>{runCache.formResolutions.delete(cacheKey);throw error;});runCache.formResolutions.set(cacheKey,pending);}
+    return {provider,...await pending};
+   }
+   return {provider,...await resolveForms()};
   }
   const configuration=await discovery.getProviderAssessments({providerId:input.providerId});if(configuration.providerId!==input.providerId)fail('provider discovery mismatch');
   const resolved={},definitions=new Map();
@@ -1281,7 +1288,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     if(kind==='exit'||kind==='addition')assertCoverage();
    };
    await validateHeadCoverage(true,anchorSnapshot);
-   const runCache={providers:new Map(),clients:new Map(),catalogRefreshes:new Map(),dobValidated:new Map(),dobCarried:new Map()};
+   const runCache={providers:new Map(),clients:new Map(),formResolutions:new Map(),catalogRefreshes:new Map(),dobValidated:new Map(),dobCarried:new Map()};
    const toMember=m=>['entry','addition'].includes(kind)?{key:memberKey(input.key,m.clientId),clientId:m.clientId,providerId:context.providerId,type:context.type,entryDate:context.entryDate,assessment:m.assessment}:{key:memberKey(input.key,m.clientId),enrollmentKey:memberKey(catalog[m.clientId].entryKey,m.clientId),clientId:m.clientId,...(kind==='exit'?{exitDate:input.exitDate}:{reviewDate:input.reviewDate,...(amending?{amendReview:m.amendReview}:{})}),assessment:m.assessment};
    // Validate every member before any record mutation. The same client locks cover
    // preflight and execution, including overlaps with the single-client workflow.

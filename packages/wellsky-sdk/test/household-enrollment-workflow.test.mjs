@@ -5,6 +5,7 @@ import {createDateOfBirth} from '@choiceapps/communityservices-sdk/browser';
 import {createEnrollmentWorkflow} from '@choiceapps/communityservices-sdk/browser';
 import {createMemberEntryDatePort} from '@choiceapps/communityservices-sdk/browser';
 import {createFileGwtMutationStore} from '@choiceapps/communityservices-sdk/browser';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -994,4 +995,56 @@ test('final verification catches late detail drift and never replays a committed
  await assert.rejects(wf.exitHousehold(exitInput()),/stored exit details conflict/);
  await assert.rejects(wf.exitHousehold(exitInput()),/stored exit details conflict/);
  assert.equal(f.exitCounts.save,1);
+});
+
+test('multi-member household workflows with metadataCache never re-lock shared form-metadata scopes on strict non-reentrant stores',async()=>{
+ const f=fixture({},[1,2,3]);
+ const als=new AsyncLocalStorage();
+ const data=new Map();
+ const strictStore={
+  async withLock(scope,work){
+   const parent=als.getStore();
+   const held=parent??new Set();
+   if(held.has(scope))throw Error('Journal scope is already locked by this operation');
+   held.add(scope);
+   try{
+    await new Promise(resolve=>setTimeout(resolve,5));
+    return await als.run(held,work);
+   }finally{
+    held.delete(scope);
+   }
+  },
+  async read(scope){return structuredClone(data.get(scope)??[]);},
+  async write(scope,records){data.set(scope,structuredClone(records));},
+ };
+ let discoveryCalls=0;
+ const origDiscover=f.discovery.getProviderAssessments;
+ f.discovery.getProviderAssessments=async args=>{discoveryCalls++;return origDiscover(args);};
+ const origGet=f.api.assessments.get;
+ f.api.assessments.get=async args=>(await origGet(args)).map(q=>({
+  ...q,question_id:metadata.find(m=>m.fieldName===q.virt_field_name)?.questionId,
+ }));
+ f.api.assessmentsMobile.getAnswers=async()=>metadata.map(q=>({
+  question_id:q.questionId,virt_field_name:q.fieldName,question_type:q.questionType,description:q.description,
+  ...(q.children?.length?{sub_assessment_question_list:q.children.map(c=>({question_id:c.questionId,virt_field_name:c.fieldName,question_type:c.questionType,description:c.description}))}:{}),
+ }));
+ const wf=createEnrollmentWorkflow({
+  api:f.api,store:strictStore,discovery:f.discovery,helpers:f.helpers,
+  enrollmentSession:f.enrollmentSession,exitUi:f.exitUi,memberEntryDatePort:f.memberEntryDatePort,
+  writeLabel:f.writeLabel,
+  metadataCache:{store:strictStore,revisions:[{id:'p1',effectiveFrom:'2026-01-01T00:00:00Z'}]},
+ });
+ const start=entryInput();
+ start.members.push({clientId:3,assessment:assessment(3)});
+ const enrolled=await wf.createHouseholdEnrollment(start);
+ assert.equal(enrolled.members.length,3);
+ assert.equal(discoveryCalls,1);
+ const rev=interimInput();
+ rev.members.push({clientId:3,assessment:{answers:{TOTAL:{value:300}},notApplicable:{OPTIONAL:'Synthetic not applicable'},carryForward:['ROWS']}});
+ const interim=await wf.createHouseholdInterim(rev);
+ assert.equal(interim.members.length,3);
+ const end=exitInput();
+ end.members.push({...structuredClone(end.members[1]),clientId:3});
+ const exited=await wf.exitHousehold(end);
+ assert.equal(exited.members.length,3);
 });

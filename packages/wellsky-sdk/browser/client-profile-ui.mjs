@@ -6,6 +6,7 @@ import {buildMappedRequest,buildPicklistDataRequest,buildServiceRpcRequest,decod
 import {withPageLock} from './page-lock.mjs';
 
 const SAFE_PROFILE_TEXT=/^[A-Za-z0-9 '.-]*$/;
+const FAST_INSPECT_SYMBOL=Symbol.for('wellsky-sdk.profile-fast-inspect');
 
 const nameLabels={firstName:'Client First Name',middleName:'Client Middle Name',lastName:'Client Last Name',suffix:'Client Suffix'};
 const rowLabels={search_alias:'Alias',socSecNo:'Social Security',nameDataQuality:'Name Data Quality',ssnDataQuality:'SSN Data Quality',veteranStatus:'U.S. Military Veteran?',sex:'Sex'};
@@ -102,10 +103,12 @@ export function createClientProfileUi({page}) {
   }
   const choices=Object.fromEntries(Object.entries(cachedChoices).map(([k,v])=>[k,[...v]]));
   for(const [field] of PROFILE_PICKLISTS)if(values[field]&&!choices[field].includes(values[field]))throw Error('Stored profile choice missing from picklist');
-  return {values,choices};
+  const snapshot={values,choices};
+  Object.defineProperty(snapshot,FAST_INSPECT_SYMBOL,{value:true});
+  return snapshot;
  };
- const inspect=clientId=>withPageLock(page,async()=>{
-  const wire=getSessionWire(page,base);
+ const inspect=(clientId,options)=>withPageLock(page,async()=>{
+  const wire=options?.preferUi===true?undefined:getSessionWire(page,base);
   if(wire){
    try{return await inspectFast(clientId,wire);}
    catch(err){if(err.message==='Configured application page required'||err.message==='Close dialogs before profile workflow'||err.message==='Positive client ID required')throw err;}
@@ -152,7 +155,7 @@ export function createClientProfileUi({page}) {
   for(const [field] of PROFILE_PICKLISTS)if(values[field]&&!choices[field].includes(values[field]))throw new GwtDtoUnsupportedError('profile-stored-choice-missing');
   const current={values,choices};
   if(!current.choices.sex.includes(sex))throw Error('Sex option unavailable');
-  for(const [key,value] of Object.entries(expected))if((requireUnchangedSex||key!=='sex')&&current.values[key]!==value)throw Error('Client Record changed before Sex save');
+  for(const [key,value] of Object.entries(expected))if((requireUnchangedSex||key!=='sex')&&current.values[key]!==value)throw new GwtDtoUnsupportedError('profile-hql-expected-mismatch');
   let newAlias;
   if(normalizeAliasParentheses){
    if(current.values.sex!==expected.sex||normalizeProfileAlias(expected.search_alias)===expected.search_alias)throw Error('Client Record changed before alias and Sex save');

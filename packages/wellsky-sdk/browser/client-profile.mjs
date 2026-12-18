@@ -13,6 +13,7 @@ const id=n=>{if(!Number.isSafeInteger(n)||n<=0)throw Error('Positive client ID r
 const instant=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.000)?(?:Z|[+-]\d{2}:\d{2})$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s.slice(0,19)+'Z').toISOString().slice(0,19)===s.slice(0,19);
 
 const nameKeys=['firstName','middleName','lastName','suffix'];
+const FAST_INSPECT_SYMBOL=Symbol.for('wellsky-sdk.profile-fast-inspect');
 const hashShape=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 
 // Keep word boundaries. An alias with no supported characters may be cleared.
@@ -74,7 +75,12 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
  let plans=new WeakMap();
  const read=async(clientId,plan)=>{
   const pending=plans=new WeakMap();
-  id(clientId);const snapshot=await ui.inspect(clientId),started=performance.now(),rest=await readRest(clientId);
+  id(clientId);let snapshot=await ui.inspect(clientId),started=performance.now(),rest=await readRest(clientId);
+  if(!same(snapshot.values,pick(rest,restKeys))&&snapshot[FAST_INSPECT_SYMBOL]===true){
+   snapshot=await ui.inspect(clientId,{preferUi:true});
+   started=performance.now();
+   rest=await readRest(clientId);
+  }
   if(!same(snapshot.values,pick(rest,restKeys)))throw Error('Client Record REST and UI disagree');
   if(plan?.scope&&typeof plan.scope==='object'&&rest.isActive===true&&typeof plan.key==='string'){
    pending.set(plan.scope,{clientId,key:plan.key,snapshot:structuredClone(snapshot),protectedHash:digest(pick(rest,protectedKeys)),started});
@@ -136,8 +142,8 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
      try{await store.write(scope,structuredClone(entries));}catch{}
     }
    };
-   const observe=async transport=>{
-    try{return transport==='ui'?await ui.inspect(clientId):await readRest(clientId);}
+   const observe=async(transport,options)=>{
+    try{return transport==='ui'?await ui.inspect(clientId,options):await readRest(clientId);}
     catch(error){
      await failure(transport,transport==='ui'?'UI_READ_FAILED':'REST_READ_FAILED','verify-same-key',undefined,error);
      throw error;
@@ -162,6 +168,12 @@ export function createClientProfile({api,ui,store,onDiagnostic}) {
    }
    let core=pick(rest,restKeys);
    const checkSources=async(values,message)=>{
+    if(!same(snapshot.values,values)&&snapshot[FAST_INSPECT_SYMBOL]===true){
+     snapshot=await observe('ui',{preferUi:true});
+     rest=await observe('rest');
+     core=pick(rest,restKeys);
+     values=core;
+    }
     if(!same(snapshot.values,values)){
      await failure('ui','REST_UI_DISAGREE','staff-review',trace?.sourceComparison(values,snapshot.values));
      throw Error(message);

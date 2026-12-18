@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.3 - 2026-12-18
+
+- Deduplicate shared `form-metadata` cache resolutions per household workflow run and serialize same-scope `store.withLock` calls inside `createFormMetadataCache` so multi-member concurrent preflight and write passes never collide on strict non-reentrant journal stores (such as Postgres `AsyncLocalStorage` advisory locks).
+- Fall back from fast `SpClient` HQL profile inspection to the rendered Client Record UI dialog (`ui.inspect(clientId, { preferUi: true })`) whenever HQL disagrees with REST before raising `Client Record REST and UI disagree`, and allow `updateSex` to fall back to the UI dialog on HQL/expected mismatches.
+
 ## 0.24.2 - 2026-12-18
 
 - Re-publish `0.24.1` changes for public npm after a transient registry timeout on `v0.24.1`.

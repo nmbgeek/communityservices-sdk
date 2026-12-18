@@ -61,11 +61,20 @@ export function createFormMetadataCache({config, api, discovery, enrollmentSessi
     for (const {definition} of forms) createCatalogWriteLabelResolver(definition,catalog);
     return catalog.values.filter(row => ids.has(row.optionId)).map(({optionId,picklistId,code,name}) => ({optionId,picklistId,code,name}));
   }
+  const inFlightByScope = new Map();
+  const serializeScope = (scope, work) => {
+    const prev = inFlightByScope.get(scope) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(work);
+    const tail = next.then(() => {}, () => {});
+    const done = tail.finally(() => { if (inFlightByScope.get(scope) === done) inFlightByScope.delete(scope); });
+    inFlightByScope.set(scope, done);
+    return next;
+  };
   async function readCached(input, phases, refreshPhase) {
     const {scope,period,locations,at} = select(input);
     const catalogOnly=refreshPhase?.startsWith('catalog-');
     if(catalogOnly)refreshPhase=refreshPhase.slice('catalog-'.length);
-    return store.withLock(scope, async () => {
+    return serializeScope(scope, () => store.withLock(scope, async () => {
       const records = await store.read(scope);
       if (!Array.isArray(records) || records.length > 1 || records.length && records[0]?.checksum !== hash([scope,records[0]?.data])) throw new Error('Invalid form metadata store record');
       let data = structuredClone(records[0]?.data);
@@ -118,7 +127,7 @@ export function createFormMetadataCache({config, api, discovery, enrollmentSessi
       result.schemaRevision = hash([scope,signature]);
       if (fill) await store.write(scope,[{data,checksum:hash([scope,data])}]);
       return structuredClone(result);
-    });
+    }));
   }
   async function resolve(input, phases, refreshPhase) {
     try { return await readCached(input, phases, refreshPhase); }
@@ -156,7 +165,7 @@ export function createFormMetadataCache({config, api, discovery, enrollmentSessi
   }
   async function invalidate(input) {
     const {scope} = select(input);
-    await store.withLock(scope, () => store.write(scope,[]));
+    await serializeScope(scope, () => store.withLock(scope, () => store.write(scope,[])));
   }
   const isCurrent=input=>select(input).period===periods.findLast(item=>item.start<=new Date().toISOString());
   return {resolve,invalidate,reconstructLegacyEntry,isCurrent};

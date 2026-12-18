@@ -560,3 +560,48 @@ test('expired profile planning reads require a new inspection',async t=>{
  await assert.rejects(helper.update(input({veteranStatus:'Yes (HUD)'}),{planningScope:scope}),/fresh inspection/);
  assert.equal(f.calls.length,0);
 });
+
+test('fast HQL profile inspection falls back to the UI dialog when it disagrees with REST, and still fails closed if the dialog disagrees',async()=>{
+ const fastSym=Symbol.for('wellsky-sdk.profile-fast-inspect');
+ const f=fixture(),origInspect=f.ui.inspect;
+ const inspectCalls=[];
+ let uiMatchesRest=true;
+ f.ui.inspect=async(clientId,options)=>{
+  inspectCalls.push(Boolean(options?.preferUi));
+  const snap=await origInspect(clientId);
+  if(!options?.preferUi){
+   const stale=structuredClone(snap);
+   stale.values.veteranStatus='Yes (HUD)';
+   Object.defineProperty(stale,fastSym,{value:true});
+   return stale;
+  }
+  if(!uiMatchesRest){
+   const bad=structuredClone(snap);
+   bad.values.veteranStatus='Yes (HUD)';
+   return bad;
+  }
+  return snap;
+ };
+ const helper=f.helper();
+ const readRes=await helper.read(1);
+ assert.equal(readRes.values.veteranStatus,'No (HUD)');
+ assert.deepEqual(inspectCalls,[false,true]);
+
+ inspectCalls.length=0;
+ const updated=await helper.update(input({veteranStatus:'Yes (HUD)'}));
+ assert.equal(updated.outcome,'verified');
+ assert.equal(inspectCalls[0],false);
+ assert.equal(inspectCalls[1],true);
+
+ // When the real UI dialog also disagrees with REST, fail closed.
+ uiMatchesRest=false;
+ const f2=fixture(),orig2=f2.ui.inspect;
+ f2.ui.inspect=async(clientId,options)=>{
+  const snap=await orig2(clientId);
+  const bad=structuredClone(snap);
+  bad.values.veteranStatus='Yes (HUD)';
+  if(!options?.preferUi)Object.defineProperty(bad,fastSym,{value:true});
+  return bad;
+ };
+ await assert.rejects(f2.helper().read(1),/Client Record REST and UI disagree/);
+});

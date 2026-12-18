@@ -10,7 +10,7 @@ export interface ClientRecordValues {
 export interface ClientProfileSnapshot {values:ClientRecordValues;choices:Record<'nameDataQuality'|'ssnDataQuality'|'veteranStatus'|'sex',string[]>;}
 export interface ClientProfileUi {
  readonly connection?:import("./connection.mjs").UiConnection;
- inspect(clientId:number):Promise<ClientProfileSnapshot>;
+ inspect(clientId:number,options?:{preferUi?:boolean}):Promise<ClientProfileSnapshot>;
  updateSex(input:{clientId:number;sex:ClientSex;expected:ClientRecordValues;requireUnchangedSex?:boolean;normalizeAliasParentheses?:boolean;beforeSave:()=>Promise<void>;afterSaveClick?:()=>void}):Promise<ClientProfileSnapshot>;
 }
 export type ClientProfileChanges=Partial<Omit<ClientRecordValues,'sex'>>&{sex?:ClientSex};
