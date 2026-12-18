@@ -1125,6 +1125,22 @@ test('location mappings reject invalid configuration and unresolved phases befor
  await assert.rejects(workflow.discoverExit({clientId:1,providerId:2,type:'PATH',entryDate}),/including exit/);
  assert.equal(f.journal.size,0);
 });
+test('entry and exit workflows allow an unset interim default while createInterim still rejects',async()=>{
+ const f=fixture(),get=f.discovery.getProviderAssessments;
+ f.discovery.getProviderAssessments=async input=>{
+  const result=await get(input);
+  const interim=result.defaults.find(d=>d.location==='showHudInterim');
+  interim.resolution='unset';interim.assessmentName=null;interim.assessment=null;
+  return result;
+ };
+ const workflow=f.workflow();
+ const disc=await workflow.discover({clientId:1,providerId:2,type:'HUD',entryDate});
+ assert.equal(disc.entry.assessment.code,'ENTRY');
+ assert.equal(disc.interim,null);
+ const entered=await workflow.createEnrollment(entryInput());
+ assert.equal(entered.outcome,'verified');
+ await assert.rejects(workflow.createInterim({key:'int-unset',enrollmentKey:entryInput().key,clientId:1,reviewDate:'2026-10-20T12:00:00Z',assessment:entryInput().assessment}),/program assessment default unresolved/);
+});
 test('incomplete enrollment pagination cannot be mistaken for no matching enrollment',async()=>{
   const f=fixture();f.api.enrollments.listForClient=async()=>({count:1,values:[]});
   await assert.rejects(f.workflow().createEnrollment(entryInput()),/incomplete enrollment list/);assert.equal(f.counts.enrollment,0);

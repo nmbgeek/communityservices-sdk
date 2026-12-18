@@ -36,7 +36,7 @@ export function createEntryRowRegistrar({api,store,enrollmentSession,discover,sc
    };
    await verifyEnrollment();
    const discovered=await discover({...entry.context},false,{legacy:!entry.formSnapshot}),definition=discovered.entry.definition;
-   const schemaHash=hash({providerId:discovered.provider.providerId,entry:{assessment:discovered.entry.assessment,questions:definition.questions},interim:{assessment:discovered.interim.assessment,questions:discovered.interim.definition.questions}});
+   const schemaHash=hash({providerId:discovered.provider.providerId,entry:{assessment:discovered.entry.assessment,questions:definition.questions},interim:discovered.interim?{assessment:discovered.interim.assessment,questions:discovered.interim.definition.questions}:null});
    if(schemaHash!==entry.schemaHash)fail('WORKFLOW_SCHEMA_CHANGED','program assessment configuration changed');
    const rowMap=entry.rows??{},parents=entry.rowParents??{};
    // Replaying the registration follows its original logical keys after verified replacements.

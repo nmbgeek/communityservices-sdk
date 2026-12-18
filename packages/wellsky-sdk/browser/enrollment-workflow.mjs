@@ -37,7 +37,7 @@ const canonical=v=>JSON.stringify(v,(_,x)=>object(x)?Object.fromEntries(Object.k
 const hash=v=>createHash('sha256').update(canonical(v)).digest('hex');
 function journalSchema({provider,entry,interim}, projectQuestions = questions => questions){
  const phase=({assessment,definition})=>({assessment,questions:projectQuestions(definition.questions)});
- return hash({providerId:provider.providerId,entry:phase(entry),interim:phase(interim)});
+ return hash({providerId:provider.providerId,entry:phase(entry),interim:interim?phase(interim):null});
 }
 const staffReviewCodes=new Set(['DOB_HISTORY_CONFLICT','DOB_HISTORY_EVIDENCE_UNAVAILABLE','DOB_HISTORICAL_BACKFILL_UNSUPPORTED','HOUSEHOLD_MEMBERSHIP_AMBIGUOUS']);
 const fail=(message,options)=>{throw new EnrollmentWorkflowError(message,{committed:false,...options});};
@@ -203,7 +203,8 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
   }
   if(!snapshot)return;
   if(snapshot.provider?.providerId!==record.context.providerId||snapshot.entry?.definition?.tenant!==api.tenant||
-     snapshot.interim?.definition?.tenant!==api.tenant||journalSchema(snapshot)!==record.schemaHash||
+     (snapshot.interim&&snapshot.interim.definition?.tenant!==api.tenant)||journalSchema(snapshot)!==record.schemaHash||
+     kind==='interim'&&!snapshot.interim||
      kind==='exit'&&(!snapshot.exit||snapshot.exit.definition.tenant!==api.tenant||
        hash({assessment:snapshot.exit.assessment,questions:snapshot.exit.definition.questions})!==record.exitSchemaHash))fail('program assessment configuration changed');
   return snapshot;
@@ -241,7 +242,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
   if(!pending){pending=load().catch(error=>{runCache.clients.delete(clientId);throw error;});runCache.clients.set(clientId,pending);}
   return pending;
  };
- const discover=async(input,includeExit=false,{refreshPhase,legacy=false,runCache}={})=>{
+ const discover=async(input,includeExit=false,{refreshPhase,legacy=false,runCache,requireInterim=false}={})=>{
   fields(input,['clientId','providerId','type','entryDate']);if(!positive(input.clientId)||!positive(input.providerId)||!entryExitTypes.includes(input.type))fail('client, provider and supported Entry/Exit type required');const at=date(input.entryDate);
   const locations=locationsByType[input.type];if(!locations||includeExit&&!locations.exit)fail(`assessment locations required for ${input.type}${includeExit?' including exit':''}`,{code:'ASSESSMENT_LOCATIONS_REQUIRED'});
   await activeClientFor(input.clientId,runCache);
@@ -260,7 +261,12 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
   const configuration=await discovery.getProviderAssessments({providerId:input.providerId});if(configuration.providerId!==input.providerId)fail('provider discovery mismatch');
   const resolved={},definitions=new Map();
   for(const phase of ['entry','interim',...(includeExit?['exit']:[])]){
-   const matches=configuration.defaults.filter(d=>d.location===locations[phase]);if(matches.length!==1||matches[0].resolution!=='resolved'||!matches[0].assessment?.code)fail('program assessment default unresolved');
+   const matches=configuration.defaults.filter(d=>d.location===locations[phase]);
+   if(phase==='interim'&&!requireInterim&&matches.length===1&&matches[0].resolution==='unset'){
+    resolved.interim=null;
+    continue;
+   }
+   if(matches.length!==1||matches[0].resolution!=='resolved'||!matches[0].assessment?.code)fail('program assessment default unresolved');
    const assessment=matches[0].assessment;const definition=definitions.get(assessment.code)??await api.assessments.getDefinition({clientId:input.clientId,assessmentCode:assessment.code,effectiveDate:at,refresh:true});
    definitions.set(assessment.code,definition);
    if(definition.tenant!==api.tenant||definition.assessmentCode!==assessment.code)fail('assessment metadata incomplete');
@@ -268,10 +274,11 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
   }
   let picklistOptions;
   if(writeLabel===undefined&&typeof enrollmentSession?.readPicklistOptions==='function'){
-   const optionIds=[...new Set(Object.values(resolved).flatMap(({definition})=>flattenQuestions(definition.questions).filter(({question})=>question.questionType==='lookup').flatMap(({question})=>question.options.map(o=>o.id))))];
+   const resolvedForms=Object.values(resolved).filter(Boolean);
+   const optionIds=[...new Set(resolvedForms.flatMap(({definition})=>flattenQuestions(definition.questions).filter(({question})=>question.questionType==='lookup').flatMap(({question})=>question.options.map(o=>o.id))))];
    picklistOptions=await enrollmentSession.readPicklistOptions({clientId:input.clientId,optionIds});
    if(picklistOptions?.clientId!==input.clientId)fail('picklist catalog client mismatch',{code:'PICKLIST_CATALOG_CONTEXT_MISMATCH'});
-   for(const {definition}of Object.values(resolved))createCatalogWriteLabelResolver(definition,picklistOptions);
+   for(const {definition}of resolvedForms)createCatalogWriteLabelResolver(definition,picklistOptions);
   }
   return {provider,...resolved,...(picklistOptions?{picklistOptions}:{})};
  };
@@ -424,7 +431,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
        !allowed.length||allowed.some(field=>typeof field!=='string'||!field))fail('program assessment configuration changed');
     const previous=phase=>({assessment:phase.assessment,questions:phase.definition.questions.filter(q=>
      !(q.questionType==='sub_assessment'&&q.mandatory===false&&allowed.includes(q.fieldName)))});
-    if(hash({providerId:context.providerId,entry:previous(discovered.entry),interim:previous(discovered.interim)})!==record.schemaHash)
+    if(hash({providerId:context.providerId,entry:previous(discovered.entry),interim:discovered.interim?previous(discovered.interim):null})!==record.schemaHash)
      fail('program assessment configuration changed');
    }else if(entry&&entry.schemaHash!==schemaHash){
     const original=await originalForms(entry);priorEntryForms=original;
@@ -450,6 +457,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      legacyEntrySchemaHash=entry.schemaHash;
     }
    }
+   if(!discovered[kind])fail('program assessment default unresolved');
    const definition=discovered[kind].definition,code=definition.assessmentCode,at=kind==='entry'?input.entryDate:(input.exitDate??input.reviewDate);
    const exitSchemaHash=kind==='exit'?hash({assessment:discovered.exit.assessment,questions:definition.questions}):undefined;
    if(record&&kind==='exit'&&record.exitSchemaHash!==exitSchemaHash)fail('exit assessment configuration changed');

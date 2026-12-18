@@ -53,7 +53,7 @@ export interface EnrollmentWorkflowDiscovery {
   picklistOptions?:PicklistCatalogSnapshot;
   provider:Provider;
   entry:{assessment:ProviderAssessmentItem;definition:AssessmentDefinition};
-  interim:{assessment:ProviderAssessmentItem;definition:AssessmentDefinition};
+  interim:{assessment:ProviderAssessmentItem;definition:AssessmentDefinition}|null;
 }
 export interface EnrollmentWorkflowInput extends EnrollmentDiscoveryInput {
   key:string;

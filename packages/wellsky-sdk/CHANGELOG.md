@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.4 - 2026-12-18
+
+- Allow `createEnrollmentWorkflow` discovery, entry, and exit workflows to proceed when a provider has no default interim assessment configured (`resolution: 'unset'`, such as eligibility or pre-screen providers), while continuing to fail closed with `program assessment default unresolved` if `createInterim` / `createHouseholdInterim` is invoked.
+
 ## 0.24.3 - 2026-12-18
 
 - Deduplicate shared `form-metadata` cache resolutions per household workflow run and serialize same-scope `store.withLock` calls inside `createFormMetadataCache` so multi-member concurrent preflight and write passes never collide on strict non-reentrant journal stores (such as Postgres `AsyncLocalStorage` advisory locks).
