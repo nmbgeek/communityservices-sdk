@@ -243,3 +243,44 @@ test('keepAlive refreshes active sessions without logging in on expiry, and ensu
     } finally { await session.close(); }
   });
 });
+
+test('ensureAuthenticated recovers off-origin pages and dismisses WellSky Continue Session dialogs', {skip: !chromePath}, async () => {
+  await withFixture({idpSso: true}, async (options, actions) => {
+    const session = await openUiSession(options);
+    try {
+      const fullLogin = ['/identify', '/password', '/factor', '/totp', '/verify'];
+      assert.deepEqual(actions, fullLogin);
+
+      // Simulate WellSky's "Continue Session?" client-side idle warning dialog.
+      await session.page.evaluate(() => {
+        const dialog = document.createElement('div');
+        dialog.setAttribute('role', 'dialog');
+        dialog.textContent = 'Continue Session? Your session is about to expire.';
+        const btn = document.createElement('button');
+        btn.textContent = 'Continue';
+        btn.onclick = () => {
+          window.__continued = true;
+          dialog.remove();
+        };
+        dialog.appendChild(btn);
+        document.body.appendChild(dialog);
+      });
+      await session.ensureAuthenticated();
+      assert.equal(await session.page.evaluate(() => window.__continued), true);
+      assert.deepEqual(actions, fullLogin);
+
+      // Off-origin page (e.g. aborted logout redirect) while server session is still valid -> reloads dashboard without re-login.
+      await session.page.goto('about:blank');
+      await session.ensureAuthenticated();
+      assert.match(session.page.url(), /#mainPage$/);
+      assert.deepEqual(actions, fullLogin);
+
+      // Off-origin page while WellSky cookie is expired -> proactively triggers silent Okta SSO in preflight.
+      await session.context.clearCookies({domain: new URL(app).hostname});
+      await session.page.goto('about:blank');
+      await session.ensureAuthenticated();
+      assert.match(session.page.url(), /#mainPage$/);
+      assert.deepEqual(actions, [...fullLogin, '/identify']);
+    } finally { await session.close(); }
+  });
+});

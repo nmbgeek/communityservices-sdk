@@ -69,7 +69,7 @@ export function attachAuthentication(page,reconnect,probe,connection=pageConnect
   catch { /* A logging failure must not change session or write behavior. */ }
  };
  let expired=false,expiredSignal='tenant-401',authenticationStatus,blocked,closed=false,generation=randomUUID(),detachWire,lastVerifiedAt=Date.now();
- const response=r=>{const u=new URL(r.url());if(u.origin===target.origin&&u.pathname.startsWith('/'+connection.tenant+'/')){if(r.status()===401){expired=true;expiredSignal='tenant-401';authenticationStatus=401;}else if(r.status()===200&&!expired&&u.pathname.includes('/service/')){lastVerifiedAt=Date.now();}}};
+ const response=r=>{const u=new URL(r.url());if(u.origin===target.origin&&u.pathname.startsWith('/'+connection.tenant+'/')&&r.status()===401){expired=true;expiredSignal='tenant-401';authenticationStatus=401;}};
  page.on('response',response);
  const browser = onSessionDiagnostic && page.context?.().browser?.();
  let terminal = false;

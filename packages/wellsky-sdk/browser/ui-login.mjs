@@ -1,4 +1,4 @@
-import {resolveUiConnection} from './connection.mjs';
+import {dashboardHashes,resolveUiConnection} from './connection.mjs';
 import {readFile} from 'node:fs/promises';
 import {parseEnv} from 'node:util';
 import {createHash} from 'node:crypto';
@@ -21,48 +21,106 @@ export class LoginError extends Error {
 const stages=new Set(['temporary-attempted','temporary-active','temporary-verification-attempted','restore-attempted','restored','original-verification-attempted','original-verified']);
 const KEEP_ALIVE_HQL="SELECT v.picklistValueId AS id FROM SpPicklistValue AS v WHERE v.active = TRUE AND v.code = 'EEPOINTINTIME_INTERIM'";
 
+function isOnTenantApp(urlString,target,tenant){
+ try{
+  const u=new URL(urlString);
+  return u.protocol==='https:'&&u.origin===target.origin&&u.pathname.startsWith('/'+tenant+'/');
+ }catch{return false;}
+}
+
+async function dismissContinueSessionDialog(page,timeoutMs){
+ const dialog=page.locator('[role="dialog"]:visible').filter({hasText:'Continue Session?'}).first();
+ if(!(await dialog.count()))return false;
+ const button=dialog.getByRole('button',{name:/continue/i}).first();
+ if(!(await button.count()))return false;
+ await button.click({timeout:Math.min(timeoutMs,5000)});
+ await dialog.waitFor({state:'hidden',timeout:Math.min(timeoutMs,5000)}).catch(()=>{});
+ return true;
+}
+
+/** Reload the tenant dashboard without submitting credentials to reset WellSky's client-side idle timer. */
+async function reloadDashboardReadOnly(page,moduleBaseUrl,timeoutMs){
+ await page.goto(moduleBaseUrl+'index.html',{waitUntil:'domcontentloaded',timeout:timeoutMs});
+ await page.waitForFunction(hashes=>{
+  const visible=e=>e&&e.getBoundingClientRect().width>0;
+  const login=['formfield-login','formfield-password'].some(id=>visible(document.getElementById(id)));
+  const dashboard=hashes.includes(location.hash)&&!visible(document.getElementById('formfield-password'))&&document.body.innerText.includes('Home Page Dashboard')&&!document.body.innerText.includes('Processing...')&&!document.body.innerText.includes('Loading Modules');
+  return login||dashboard;
+ },dashboardHashes,{timeout:timeoutMs});
+ return await page.locator('[id="formfield-login"]:visible, [id="formfield-password"]:visible').count()>0?'login':'dashboard';
+}
+
 /** Fresh headless application context. Recovery defaults on and never retries an uncertain password write.
  * Credentials stay in memory; the original .env is unchanged. Share the recovery store across callers. */
 export async function openUiSession(options) {
  const connection=resolveUiConnection(options);
  options={...options,...connection};
  const {oktaOrigin,...session}=await loginUiSession(options);
+ const target=new URL(connection.moduleBaseUrl);
  const probeTimeout=Math.min(options.timeoutMs??90000,15000);
  const auth=attachAuthentication(session.page,async()=>{
   const refreshed=await loginUiSession(options,session);
   session.passwordRecovery=refreshed.passwordRecovery;
  },()=>probeAuthentication(session.context,connection.moduleBaseUrl,probeTimeout),connection,{oktaOrigin,onSessionDiagnostic:options.onSessionDiagnostic});
- const checkAlive=async()=>{
+ const checkAlive=async({resetIdleTimer=false}={})=>{
   const signal=await auth.expirationSignal();
   if(signal)return {alive:false,signal};
-  const wire=getSessionWire(session.page,connection.moduleBaseUrl);
-  if(wire){
-   try{
-    const req=buildMappedRequest(connection.moduleBaseUrl,wire,KEEP_ALIVE_HQL,5,0);
-    const res=await postGwtRpc(session.page,req,probeTimeout);
-    if(res.status===200&&typeof res.body==='string'&&res.body.startsWith('//OK')){
+  const onTenant=isOnTenantApp(session.page.url(),target,connection.tenant);
+  if(onTenant){
+   if(await dismissContinueSessionDialog(session.page,probeTimeout).catch(()=>false)){
+    auth.markAlive();
+    return {alive:true,status:200,reset:true};
+   }
+   const wire=getSessionWire(session.page,connection.moduleBaseUrl);
+   if(wire){
+    try{
+     const req=buildMappedRequest(connection.moduleBaseUrl,wire,KEEP_ALIVE_HQL,5,0);
+     const res=await postGwtRpc(session.page,req,probeTimeout);
+     if(res.status===200&&typeof res.body==='string'&&res.body.startsWith('//OK')){
+      if(resetIdleTimer&&!(await session.page.locator('[role="dialog"]:visible').count())){
+       const outcome=await reloadDashboardReadOnly(session.page,connection.moduleBaseUrl,probeTimeout);
+       if(outcome==='login'){
+        auth.markExpired(undefined,'login-prompt');
+        return {alive:false,signal:'login-prompt'};
+       }
+      }
+      auth.markAlive();
+      return {alive:true,status:200};
+     }
+     if(res.status===401){
+      auth.markExpired(401,'tenant-401');
+      return {alive:false,status:401,signal:'tenant-401'};
+     }
+     const loginPrompt=await probeAuthentication(session.context,connection.moduleBaseUrl,probeTimeout);
+     if(loginPrompt){
+      auth.markExpired(res.status,'session-probe');
+      return {alive:false,status:res.status,signal:'session-probe'};
+     }
+     if(resetIdleTimer&&!(await session.page.locator('[role="dialog"]:visible').count())){
+      const outcome=await reloadDashboardReadOnly(session.page,connection.moduleBaseUrl,probeTimeout);
+      if(outcome==='login'){
+       auth.markExpired(undefined,'login-prompt');
+       return {alive:false,signal:'login-prompt'};
+      }
+     }
      auth.markAlive();
      return {alive:true,status:200};
+    }catch{
+     // Fall through to a read-only navigation probe if the in-page RPC failed transiently.
     }
-    if(res.status===401){
-     auth.markExpired(401,'tenant-401');
-     return {alive:false,status:401,signal:'tenant-401'};
-    }
-    const loginPrompt=await probeAuthentication(session.context,connection.moduleBaseUrl,probeTimeout);
-    if(loginPrompt){
-     auth.markExpired(res.status,'session-probe');
-     return {alive:false,status:res.status,signal:'session-probe'};
-    }
-    auth.markAlive();
-    return {alive:true,status:200};
-   }catch{
-    // Fall through to a read-only navigation probe if the in-page RPC failed transiently.
    }
   }
   const loginPrompt=await probeAuthentication(session.context,connection.moduleBaseUrl,probeTimeout);
   if(loginPrompt){
-   auth.markExpired();
+   auth.markExpired(undefined,'session-probe');
    return {alive:false,signal:'session-probe'};
+  }
+  if(resetIdleTimer&&(!onTenant||!(await session.page.locator('[role="dialog"]:visible').count()))){
+   const outcome=await reloadDashboardReadOnly(session.page,connection.moduleBaseUrl,probeTimeout);
+   if(outcome==='login'){
+    auth.markExpired(undefined,'login-prompt');
+    return {alive:false,signal:'login-prompt'};
+   }
   }
   auth.markAlive();
   return {alive:true,status:200};
@@ -76,16 +134,26 @@ export async function openUiSession(options) {
   const beforeGen=auth.generation;
   await withPageLock(session.page,async()=>{
    if(auth.generation!==beforeGen)return;
-   if(probe||(maxIdleMs!==undefined&&Date.now()-auth.lastVerifiedAt>=maxIdleMs)){
-    const status=await checkAlive();
+   const offTenant=!isOnTenantApp(session.page.url(),target,connection.tenant);
+   const idleExceeded=maxIdleMs!==undefined&&Date.now()-auth.lastVerifiedAt>=maxIdleMs;
+   if(!offTenant&&await dismissContinueSessionDialog(session.page,probeTimeout).catch(()=>false)){
+    auth.markAlive();
+    if(!probe)return;
+   }
+   if(offTenant||probe||idleExceeded){
+    const status=await checkAlive({resetIdleTimer:offTenant||idleExceeded});
     if(!status.alive)await auth.reauthenticate('preflight',status.signal??'session-probe');
    }
   });
  };
- session.keepAlive=()=>withPageLock(session.page,async()=>{
-  const result=await checkAlive();
-  return result.status===undefined?{alive:result.alive}:{alive:result.alive,status:result.status};
- },{authentication:false});
+ session.keepAlive=async(keepAliveOptions)=>{
+  if(keepAliveOptions!==undefined&&(!keepAliveOptions||typeof keepAliveOptions!=='object'||Array.isArray(keepAliveOptions)))throw TypeError('keepAlive options must be an object');
+  const resetIdleTimer=keepAliveOptions?.resetIdleTimer!==false;
+  return withPageLock(session.page,async()=>{
+   const result=await checkAlive({resetIdleTimer});
+   return result.status===undefined?{alive:result.alive}:{alive:result.alive,status:result.status};
+  },{authentication:false});
+ };
  session.reauthenticate=()=>withPageLock(session.page,()=>auth.reauthenticate(),{authentication:false});
  session.close=()=>withPageLock(session.page,async()=>{auth.close();await close();},{authentication:false});
  return session;

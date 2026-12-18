@@ -27,14 +27,18 @@ export class LoginError extends Error {
 export interface EnsureAuthenticatedOptions {
   /** Force a read-only server check even if no 401 or login prompt was seen yet. */
   probe?: boolean;
-  /** Run a read-only server check when idle for at least this many milliseconds since the last verified response. */
+  /** Run a read-only server check and reset WellSky's client-side idle timer when idle for at least this many milliseconds since the last login, reauth, or UI timer reset. */
   maxIdleMs?: number;
+}
+export interface KeepAliveOptions {
+  /** Reload the tenant dashboard (when no dialog is open) or dismiss the Continue Session dialog to reset WellSky's client-side idle timer. Defaults to true. */
+  resetIdleTimer?: boolean;
 }
 export interface KeepAliveResult {
   alive: boolean;
   status?: number;
 }
-export interface UiSession {readonly connection:UiConnection;browser: Browser;context: BrowserContext;page: Page;passwordRecovery:'restored-original'|'not-needed';ensureAuthenticated(options?:EnsureAuthenticatedOptions):Promise<void>;keepAlive():Promise<KeepAliveResult>;reauthenticate():Promise<void>;close():Promise<void>;}
+export interface UiSession {readonly connection:UiConnection;browser: Browser;context: BrowserContext;page: Page;passwordRecovery:'restored-original'|'not-needed';ensureAuthenticated(options?:EnsureAuthenticatedOptions):Promise<void>;keepAlive(options?:KeepAliveOptions):Promise<KeepAliveResult>;reauthenticate():Promise<void>;close():Promise<void>;}
 export interface PlaywrightGwtOptions {page:Page;tenant:string;moduleBaseUrl:string;}
 export interface PlaywrightEnrollmentSnapshot extends GwtEnrollmentSnapshot {providerId:number;enrollmentType:string;exits:readonly GwtEnrollmentExit[];groupId?:number|string|null;grouped?:boolean;householdId?:number|null;}
 export interface EnrollmentListRow {

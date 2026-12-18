@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.1 - 2026-12-18
+
+- Detect off-origin pages (such as an aborted WellSky logout redirect) and visible `Continue Session?` prompts in `session.ensureAuthenticated()` preflight so long-lived workers recover cleanly before starting a job.
+- Reset WellSky's client-side GWT idle timer during `session.keepAlive()` (dismissing `Continue Session?` or reloading the tenant dashboard when alive and no dialog is open; opt-out via `{ resetIdleTimer: false }`) and during `session.ensureAuthenticated({ maxIdleMs })`, tracking `lastVerifiedAt` from login/reauth/UI timer resets rather than WellSky's background polling.
+
 ## 0.24.0 - 2026-12-18
 
 - Preserve Okta IdP cookies across WellSky reauthentication by scoping `clearCookies` to the WellSky host when `WELLSKY_OKTA_ORIGIN` is configured, allowing silent Okta SSO re-entry without re-entering password or TOTP while falling back to full sign-in if the Okta session itself expired.
