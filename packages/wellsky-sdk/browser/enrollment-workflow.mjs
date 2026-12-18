@@ -1229,6 +1229,16 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     return snapshot;
    };
    const readTarget=async(target,options)=>validateSnapshot(await enrollmentSession.readEnrollment(target),target,options);
+   const readTargets=async(targets,options)=>{
+    if(targets.length>1&&typeof enrollmentSession.readEnrollmentCohort==='function'){
+     const snapshots=await enrollmentSession.readEnrollmentCohort(targets);
+     if(!Array.isArray(snapshots)||snapshots.length!==targets.length)fail('household enrollment context mismatch');
+     return snapshots.map((snapshot,i)=>validateSnapshot(snapshot,targets[i],options));
+    }
+    const results=[];
+    for(const target of targets)results.push(await readTarget(target,options));
+    return results;
+   };
    // The original head must cover every member's enrollment interval. A household
    // designation alone is insufficient once that person's program enrollment ends.
    const validateHeadCoverage=async(checkProjection=false,initialSnapshot=undefined)=>{
@@ -1460,8 +1470,9 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
    }else if(kind==='interim'){
     // Verify all linked enrollments before making the single household review call.
     const existingReviews=[];
-    for(const clientId of ids){
-     const snapshot=await readTarget({clientId,enrollmentId:catalog[clientId].enrollmentId});
+    const preReviewSnapshots=await readTargets(ids.map(clientId=>({clientId,enrollmentId:catalog[clientId].enrollmentId})));
+    for(let i=0;i<ids.length;i++){
+     const clientId=ids[i],snapshot=preReviewSnapshots[i];
      if(!Array.isArray(snapshot.reviews))fail('household reviews unavailable');
      if(snapshot.exits?.some(e=>e.clientId===clientId&&e.projectExitDate&&restDate(e.projectExitDate)<restDate(input.reviewDate)))fail('review follows project exit');
      const matching=snapshot.reviews.filter(r=>r.type==='Update'&&restDate(r.reviewDate)===restDate(input.reviewDate));
@@ -1485,7 +1496,14 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      return {snapshot};
     };
     // Pin every member's distinct review ID before writing any member's answers.
-    for(const clientId of ids){const enrollmentId=catalog[clientId].enrollmentId,{snapshot}=await readReview({clientId,enrollmentId},clientId===target.clientId?createdReviewSnapshot:undefined);record.members[clientId]??={clientId,enrollmentId};record.members[clientId].reviewId=snapshot.reviews.find(r=>r.type==='Update'&&restDate(r.reviewDate)===restDate(input.reviewDate)).reviewId;await persist();}
+    const postReviewByClient=new Map();
+    if(createdReviewSnapshot)postReviewByClient.set(target.clientId,createdReviewSnapshot);
+    const missingPinIds=ids.filter(cid=>!postReviewByClient.has(cid));
+    if(missingPinIds.length){
+     const fetched=await readTargets(missingPinIds.map(clientId=>({clientId,enrollmentId:catalog[clientId].enrollmentId})));
+     missingPinIds.forEach((cid,i)=>postReviewByClient.set(cid,fetched[i]));
+    }
+    for(const clientId of ids){const enrollmentId=catalog[clientId].enrollmentId,{snapshot}=await readReview({clientId,enrollmentId},postReviewByClient.get(clientId));record.members[clientId]??={clientId,enrollmentId};record.members[clientId].reviewId=snapshot.reviews.find(r=>r.type==='Update'&&restDate(r.reviewDate)===restDate(input.reviewDate)).reviewId;await persist();}
     if(new Set(ids.map(id=>record.members[id].reviewId)).size!==ids.length)fail('duplicate household review IDs');
     await mapConcurrent(input.members,4,async member=>{
      const memberResult=await run('interim',toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,runCache,...memberEvidence(member.clientId),reviewClients:ids,findEnrollment:findMember(member.clientId),readReview});
@@ -1518,8 +1536,9 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     };
     const inspect=async()=>{
      const exits=[];let headSnapshot;
-     for(const clientId of ids){
-      const snapshot=await readTarget({clientId,enrollmentId:catalog[clientId].enrollmentId});
+     const snapshots=await readTargets(ids.map(clientId=>({clientId,enrollmentId:catalog[clientId].enrollmentId})));
+     for(let i=0;i<ids.length;i++){
+      const clientId=ids[i],snapshot=snapshots[i];
       if(clientId===input.headClientId)headSnapshot=snapshot;
       exits.push(await inspectMember(clientId,snapshot));
      }

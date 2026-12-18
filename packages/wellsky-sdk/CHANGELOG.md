@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0 - 2026-12-18
+
+- Add batched multi-member `readEnrollmentCohort` on the Playwright enrollment session and use it across household interim and exit workflows to read an entire household in O(1) GWT-RPC round trips instead of per-member loops.
+- Execute `createClientWorkflows` attachment reads/uploads and case-note reads nav-free when an active session wire is present, and parallelize REST client/mobile reads inside `createDateOfBirth` before UI verification.
+- Add `PicklistService.getPicklistData` decoding to power nav-free `createClientProfileUi().inspect` (batched with `SpClient` HQL), nav-free `createHouseholdExitUi().listOptions`, and direct fresh-DTO GWT-RPC `createHouseholdExitUi().saveExit` (`updateEntryExit` / `updateEntryExitWithHouseholdMembers`) with fail-closed UI fallback.
+- Add nav-free `createServiceUi().inspect`, direct GWT-RPC `createServiceUi().complete` (`saveNeeds`, `saveService`, `checkFundCompatibility`, `validateFundRequests`, `saveFundingSources` with exact backreference remapping and fail-closed UI fallback), context-free `listFundingSources({ providerId, serviceCode | serviceCodeId })`, and bounded-concurrency marker/readback REST calls in `createServiceRecorder`.
+
 ## 0.20.0 - 2026-12-17
 
 - Capture the active browser session's GWT serialization policy and headers passively on login (invalidated on reauthentication) so enrollment reads, picklist label reads, DOB reads, household absence checks, Client Record post-save readback, and program catalog discovery execute directly over authenticated GWT-RPC / HQL without redundant page navigation.

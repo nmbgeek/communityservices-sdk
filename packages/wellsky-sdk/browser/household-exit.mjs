@@ -2,10 +2,12 @@ import {pageConnection} from './connection.mjs';
 import {createPlaywrightGwtSession} from './playwright-session.mjs';
 import {withPageLock} from './page-lock.mjs';
 import {expectedExitDetails,rentalDestination} from './exit-details.mjs';
-import {getSessionWire,openClientEntryExitTab} from './gwt-wire.mjs';
+import {buildSaveExitRpc,GwtDtoUnsupportedError} from './gwt-dto.mjs';
+import {buildPicklistDataRequest,buildServiceRpcRequest,decodeGwtPicklistData,getSessionWire,openClientEntryExitTab,postGwtBatch,postGwtRpc} from './gwt-wire.mjs';
 
 const label=value=>value.replace(/\s*\(HUD\)\s*$/,'').trim();
 const id=value=>Number.isSafeInteger(value)&&value>0;
+const EXIT_PICKLIST_CODES=['EEREASONLEAVING','EEDESTINATION','HUD_RENTALSUBSIDYTYPE'];
 /** Low-level UI port. Use through exitEnrollment or exitHousehold, which journal before save.
  * This port makes at most one Save click and never retries an uncertain write. */
 export function createHouseholdExitUi({page}){
@@ -89,7 +91,73 @@ export function createHouseholdExitUi({page}){
   for(const [part,value]of Object.entries(parts)){const field=page.getByLabel(`Exit Date ${part}`,{exact:true});if(['Month','Day','Year'].includes(part))await field.fill(value);else await field.selectOption({label:value});if(await field.inputValue()!==value)throw Error('Exit date did not match');}
   for(const [field,name]of [['destination','Destination'],['reasonForLeaving','Reason for Leaving']])if(await page.getByLabel(name,{exact:true}).inputValue()!==chosen[field])throw Error('Exit choice did not match');
  };
+ let cachedPicklistPolicy,cachedExitPicklists;
+ const readExitPicklists=async wire=>{
+  if(cachedExitPicklists&&cachedPicklistPolicy===wire.policy)return cachedExitPicklists;
+  const res=await postGwtRpc(page,buildPicklistDataRequest(base,wire,EXIT_PICKLIST_CODES));
+  if(res.status!==200||!res.body.startsWith('//OK['))throw new GwtDtoUnsupportedError('exit-picklists-read-failed');
+  let map;
+  try{map=decodeGwtPicklistData(res.body);}catch(err){throw new GwtDtoUnsupportedError('exit-picklists-decode:'+err.message);}
+  const toOpts=code=>(map.get(code)??[]).filter(v=>v.active&&!v.isHeader&&typeof v.name==='string'&&v.name&&!v.name.startsWith('-----')&&Number.isSafeInteger(v.id)&&v.id>0).map(v=>({value:v.name,name:label(v.name),id:v.id}));
+  const destinations=toOpts('EEDESTINATION'),reasons=toOpts('EEREASONLEAVING'),rentalSubsidyTypes=toOpts('HUD_RENTALSUBSIDYTYPE');
+  if(!destinations.length||!reasons.length)throw new GwtDtoUnsupportedError('exit-picklists-empty');
+  cachedPicklistPolicy=wire.policy;
+  cachedExitPicklists={destinations,reasons,rentalSubsidyTypes};
+  return cachedExitPicklists;
+ };
+ const assertConfiguredPage=()=>{const url=new URL(page.url());if(url.origin!==new URL(base).origin||url.pathname!==new URL(base).pathname+'index.html')throw Error('Configured application page required');};
+ const saveExitFast=async(input,beforeSave,wire)=>{
+  validate(input);assertConfiguredPage();await cancel();
+  const snapshot=await reader.readEnrollment({clientId:input.clientId,enrollmentId:input.enrollmentId});
+  const desired=[...input.clientIds].sort((a,b)=>a-b);
+  if(!Array.isArray(snapshot.members)||!Array.isArray(snapshot.exits))throw Error('Exit household read incomplete');
+  for(const clientId of desired){
+   const members=snapshot.members.filter(m=>m.clientId===clientId);
+   if(members.length!==1)throw Error('Selected exit member missing or ambiguous');
+   const exits=snapshot.exits.filter(e=>e.clientId===clientId);
+   if(exits.length!==1||exits[0].enrollmentId!==members[0].enrollmentId)throw Error('Selected exit metadata missing or ambiguous');
+   if(exits[0].projectExitDate!==null)throw Error('Selected household member already exited');
+  }
+  if(Date.parse(input.exitDate)<Date.parse(snapshot.projectStartDate)||snapshot.reviews.some(r=>Date.parse(r.reviewDate)>Date.parse(input.exitDate)))throw Error('Exit date precedes enrollment or review');
+  // Preserve exact local-time DST ambiguity check from the UI date picker.
+  await page.evaluate(value=>{const d=new Date(value),local=new Date(d.getFullYear(),d.getMonth(),d.getDate(),d.getHours(),d.getMinutes(),d.getSeconds());if(+d!==+local)throw Error('Ambiguous local exit time');},input.exitDate);
+  const needPl=!cachedExitPicklists||cachedPicklistPolicy!==wire.policy;
+  const eeReq=buildServiceRpcRequest(base,wire,'ClientService','getEntryExit',['I'],[String(input.enrollmentId)]);
+  const [eeRes,plRes]=await postGwtBatch(page,needPl?[eeReq,buildPicklistDataRequest(base,wire,EXIT_PICKLIST_CODES)]:[eeReq]);
+  if(eeRes.status!==200||!eeRes.body.startsWith('//OK['))throw new GwtDtoUnsupportedError('exit-getEntryExit-failed');
+  let picklists;
+  if(needPl){
+   if(!plRes||plRes.status!==200||!plRes.body.startsWith('//OK['))throw new GwtDtoUnsupportedError('exit-picklists-read-failed');
+   let map;
+   try{map=decodeGwtPicklistData(plRes.body);}catch(err){throw new GwtDtoUnsupportedError('exit-picklists-decode:'+err.message);}
+   const toOpts=code=>(map.get(code)??[]).filter(v=>v.active&&!v.isHeader&&typeof v.name==='string'&&v.name&&!v.name.startsWith('-----')&&Number.isSafeInteger(v.id)&&v.id>0).map(v=>({value:v.name,name:label(v.name),id:v.id}));
+   const destinations=toOpts('EEDESTINATION'),reasons=toOpts('EEREASONLEAVING'),rentalSubsidyTypes=toOpts('HUD_RENTALSUBSIDYTYPE');
+   if(!destinations.length||!reasons.length)throw new GwtDtoUnsupportedError('exit-picklists-empty');
+   cachedPicklistPolicy=wire.policy;cachedExitPicklists={destinations,reasons,rentalSubsidyTypes};
+  }
+  picklists=cachedExitPicklists;
+  const pickId=(items,wanted,errMsg)=>{const hits=items.filter(o=>o.name===label(wanted));if(hits.length!==1)throw Error(errMsg);return hits[0].id;};
+  const destinationId=pickId(picklists.destinations,input.destination,'Exit choice unavailable or ambiguous');
+  const reasonLeavingId=pickId(picklists.reasons,input.reasonForLeaving,'Exit choice unavailable or ambiguous');
+  const rentalSubsidyTypeId=input.destinationDetails?.kind==='rental-subsidy'
+   ? pickId(picklists.rentalSubsidyTypes,input.destinationDetails.rentalSubsidyType,'Rental subsidy choice unavailable or ambiguous')
+   : null;
+  const rpc=buildSaveExitRpc({moduleBaseUrl:base,wire,entryExitBody:eeRes.body,input,snapshot,destinationId,reasonLeavingId,rentalSubsidyTypeId});
+  if(typeof beforeSave==='function')await beforeSave();
+  const saved=await postGwtRpc(page,rpc);
+  if(saved.status!==200||!saved.body.startsWith('//OK['))throw Error('Exit save failed');
+ };
  const saveExit=Object.assign((input,beforeSave)=>withPageLock(page,async()=>{
+  const wire=getSessionWire(page,base);
+  if(wire){
+   let committed=false;
+   try{
+    await saveExitFast(input,async()=>{committed=true;if(typeof beforeSave==='function')await beforeSave();},wire);
+    return;
+   }catch(err){
+    if(committed||!(err instanceof GwtDtoUnsupportedError))throw err;
+   }
+  }
   try{
    await configure(input);
    if(typeof beforeSave==='function')await beforeSave();
@@ -101,7 +169,23 @@ export function createHouseholdExitUi({page}){
  }),{supportsBeforeSave:true});
  return {connection,
   supportsBeforeSave:true,
-  listOptions:target=>withPageLock(page,async()=>{if(!id(target?.clientId)||!id(target?.enrollmentId))throw Error('Valid exit target required');try{await open(target);const result={destinations:await options('Destination'),reasons:await options('Reason for Leaving'),rentalSubsidyTypes:[]};const rental=result.destinations.filter(o=>o.name===rentalDestination);if(rental.length>1)throw Error('Ambiguous rental destination');if(rental.length){await page.getByLabel('Destination',{exact:true}).selectOption(rental[0].value);await ready();if(!await page.getByLabel('Rental Subsidy Type',{exact:true}).isVisible())throw Error('Rental subsidy field unavailable');result.rentalSubsidyTypes=await options('Rental Subsidy Type');}return result;}finally{await cancel();}}),
+  listOptions:target=>withPageLock(page,async()=>{
+   if(!id(target?.clientId)||!id(target?.enrollmentId))throw Error('Valid exit target required');
+   const wire=getSessionWire(page,base);
+   if(wire){
+    try{
+     assertConfiguredPage();await cancel();
+     const [picklists]=await Promise.all([readExitPicklists(wire),reader.readEnrollment(target)]);
+     const strip=arr=>arr.map(({value,name})=>({value,name}));
+     const rental=picklists.destinations.filter(o=>o.name===rentalDestination);
+     if(rental.length>1)throw Error('Ambiguous rental destination');
+     return {destinations:strip(picklists.destinations),reasons:strip(picklists.reasons),rentalSubsidyTypes:rental.length?strip(picklists.rentalSubsidyTypes):[]};
+    }catch(err){
+     if(!(err instanceof GwtDtoUnsupportedError))throw err;
+    }
+   }
+   try{await open(target);const result={destinations:await options('Destination'),reasons:await options('Reason for Leaving'),rentalSubsidyTypes:[]};const rental=result.destinations.filter(o=>o.name===rentalDestination);if(rental.length>1)throw Error('Ambiguous rental destination');if(rental.length){await page.getByLabel('Destination',{exact:true}).selectOption(rental[0].value);await ready();if(!await page.getByLabel('Rental Subsidy Type',{exact:true}).isVisible())throw Error('Rental subsidy field unavailable');result.rentalSubsidyTypes=await options('Rental Subsidy Type');}return result;}finally{await cancel();}
+  }),
   readExitDetails:target=>withPageLock(page,async()=>{if(!id(target?.clientId)||!id(target?.enrollmentId))throw Error('Valid exit target required');try{const snapshot=await open(target);if(!snapshot.exits.some(e=>e.clientId===target.clientId&&e.enrollmentId===target.enrollmentId&&e.projectExitDate))throw Error('Saved exit required');return await readDetails();}finally{await cancel();}}),
   validateExit:input=>withPageLock(page,async()=>{try{await configure(input);}finally{await cancel();}}),
   saveExit,

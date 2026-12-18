@@ -1,16 +1,106 @@
 import {pageConnection} from './connection.mjs';
+import {GwtDtoUnsupportedError} from './gwt-dto.mjs';
 import {decodeMappedResponse} from './gwt-mapped.mjs';
+import {buildDirectServiceSaveRpcs,buildFundBalanceQuery,decodeServiceSnapshot} from './gwt-service.mjs';
+import {buildMappedRequest,buildPicklistDataRequest,buildServiceRpcRequest,decodeGwtPicklistData,getSessionWire,postGwtBatch,postGwtRpc} from './gwt-wire.mjs';
 import {withPageLock} from './page-lock.mjs';
 import {readSsvfInformation} from './ssvf-rules.mjs';
 const id=n=>{if(!Number.isSafeInteger(n)||n<=0)throw Error('Positive integer ID required');return n;};
+const FUND_PICKLIST_CODES=['FUND_COMPATIBLE_ALL','FUND_COMPATIBLE_SELECTED','FUND_COMPATIBLE_NOTSELECTED','FUND_AVAILABILITY_ALLOCATED','FUND_AVAILABILITY_OPENALL'];
+const SERVICE_PICKLIST_CODES=['STATUS','SERVICEOUTCOME','HUD_SSVFFINASSISTTYPE'];
+const SERVICE_CODE_PATTERN=/^[A-Za-z0-9._-]+$/;
 
-/** Fresh UI forms generate their own GWT payloads. No captured write payload is replayed. */
+/** Fresh UI forms or fresh session-scoped GWT-RPC models. No captured write payload is replayed. */
 export function createServiceUi({page}) {
  const connection=pageConnection(page),base=connection.moduleBaseUrl;
   const guard=()=>{if(new URL(page.url()).origin+new URL(page.url()).pathname!==base+'index.html')throw Error('Configured application page required');};
   const ready=()=>page.waitForFunction(()=>!document.body.innerText.includes('Processing...')&&!document.body.innerText.includes('Loading...'),null,{timeout:30000});
   const assertReady=async()=>{guard();await ready();if(await page.locator('[role=dialog]:visible').count()||await page.locator('[id="formfield-password"]:visible').count())throw Error('Authenticated application page with no open dialogs required');};
   let readWire,groupId;
+  let cachedPolicy,cachedFundCodes,cachedServicePicklists,cachedTimezone;
+  const ensureCache=wire=>{if(cachedPolicy!==wire.policy){cachedPolicy=wire.policy;cachedFundCodes=undefined;cachedServicePicklists=undefined;}};
+  const getTimezone=async()=>{if(!cachedTimezone)cachedTimezone=await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone);return cachedTimezone;};
+  const readFundCodes=async wire=>{
+    ensureCache(wire);
+    if(cachedFundCodes)return cachedFundCodes;
+    const inList=FUND_PICKLIST_CODES.map(c=>`'${c}'`).join(',');
+    const res=await postGwtRpc(page,buildMappedRequest(base,wire,`SELECT v.picklistValueId AS id, v.code AS code FROM SpPicklistValue AS v WHERE v.code IN (${inList})`,50));
+    if(res.status!==200)throw Error('Fund picklist read failed');
+    const decoded=decodeMappedResponse(res.body);
+    const codes={};
+    for(const row of decoded.rows)if(typeof row.code==='string'&&Number.isSafeInteger(row.id)&&row.id>0)codes[row.code]=row.id;
+    for(const code of FUND_PICKLIST_CODES)if(!codes[code])throw new GwtDtoUnsupportedError('missing-fund-code:'+code);
+    cachedFundCodes=codes;
+    return codes;
+  };
+  const readServicePicklists=async wire=>{
+    ensureCache(wire);
+    if(cachedServicePicklists)return cachedServicePicklists;
+    const res=await postGwtRpc(page,buildPicklistDataRequest(base,wire,SERVICE_PICKLIST_CODES));
+    if(res.status!==200||!res.body.startsWith('//OK['))throw new GwtDtoUnsupportedError('service-picklists-failed');
+    try{cachedServicePicklists=decodeGwtPicklistData(res.body);}catch(err){throw new GwtDtoUnsupportedError('service-picklists-decode:'+err.message);}
+    return cachedServicePicklists;
+  };
+  const readServiceCodeId=async(wire,serviceCode)=>{
+    if(typeof serviceCode!=='string'||!SERVICE_CODE_PATTERN.test(serviceCode.trim()))throw Error('Valid serviceCode required');
+    const code=serviceCode.trim();
+    const res=await postGwtRpc(page,buildMappedRequest(base,wire,`SELECT c.serviceCodeId AS id, c.code AS code FROM SpServiceCode AS c WHERE c.code = '${code}'`,10));
+    if(res.status!==200)throw Error('Service code lookup failed');
+    const decoded=decodeMappedResponse(res.body);
+    const matches=decoded.rows.filter(r=>r.code===code&&Number.isSafeInteger(r.id)&&r.id>0);
+    if(matches.length!==1)throw Error(`Service code ${code} unavailable or ambiguous`);
+    return matches[0].id;
+  };
+  const readStoredFunding=async(wire,targetGroupId)=>{
+    const query=`SELECT f.needServiceGroupFundId AS allocationId, f.fundId AS fundId, f.fundCycleId AS fundCycleId, f.fund.name AS name, f.amount AS amount FROM SpNeedServiceGroupFund AS f WHERE f.needServiceGroupId = ${id(targetGroupId)} AND f.active = true`;
+    const result=await postGwtRpc(page,buildMappedRequest(base,wire,query,1001,0));
+    if(result.status!==200)throw Error('Stored funding read failed');
+    const stored=decodeMappedResponse(result.body);
+    if(stored.total!==stored.rows.length||stored.total>1000)throw Error('Incomplete stored funding list');
+    for(const f of stored.rows){id(f.allocationId);id(f.fundId);id(f.fundCycleId);}
+    return stored.rows;
+  };
+  const listFundingSourcesFast=async(input,wire)=>{
+    const providerId=id(input.providerId??input.context?.providerId);
+    let serviceCodeId=input.serviceCodeId!==undefined?id(input.serviceCodeId):undefined;
+    const needsCodes=!cachedFundCodes||cachedPolicy!==wire.policy;
+    if(serviceCodeId===undefined){
+      if(typeof input.serviceCode==='string'&&input.serviceCode.trim()){
+        serviceCodeId=await readServiceCodeId(wire,input.serviceCode);
+      }else if(input.context){
+        const svcRes=await postGwtRpc(page,buildServiceRpcRequest(base,wire,'ServiceTransactionService','getService',['I'],[String(id(input.context.serviceId))]));
+        if(svcRes.status!==200||!svcRes.body.startsWith('//OK['))throw new GwtDtoUnsupportedError('service-read-failed');
+        const picklists=await readServicePicklists(wire);
+        serviceCodeId=decodeServiceSnapshot(svcRes.body,input.context,picklists,await getTimezone()).serviceCodeId;
+      }else{
+        throw Error('Either serviceCodeId, serviceCode, or service context required');
+      }
+    }
+    const codes=needsCodes?await readFundCodes(wire):cachedFundCodes;
+    const query=buildFundBalanceQuery({providerId,serviceCodeId,codes});
+    const res=await postGwtRpc(page,buildMappedRequest(base,wire,query,1001,0));
+    if(res.status!==200)throw Error('Funding read failed');
+    const decoded=decodeMappedResponse(res.body);
+    if(decoded.total!==decoded.rows.length||decoded.total>1000)throw Error('Incomplete funding list');
+    for(const row of decoded.rows){id(row.fundId);id(row.fundCycleId);if(typeof row.name!=='string'||!row.name)throw Error('Invalid funding source');}
+    return decoded.rows;
+  };
+  const inspectFast=async(context,wire)=>{
+    id(context.clientId);id(context.serviceId);id(context.providerId);
+    await assertReady();
+    ensureCache(wire);
+    const svcReq=buildServiceRpcRequest(base,wire,'ServiceTransactionService','getService',['I'],[String(context.serviceId)]);
+    const requests=cachedServicePicklists?[svcReq]:[svcReq,buildPicklistDataRequest(base,wire,SERVICE_PICKLIST_CODES)];
+    const [svcRes,plRes]=await postGwtBatch(page,requests);
+    if(svcRes.status!==200||!svcRes.body.startsWith('//OK['))throw new GwtDtoUnsupportedError('service-read-failed');
+    if(plRes){
+      if(plRes.status!==200||!plRes.body.startsWith('//OK['))throw new GwtDtoUnsupportedError('service-picklists-failed');
+      try{cachedServicePicklists=decodeGwtPicklistData(plRes.body);}catch(err){throw new GwtDtoUnsupportedError('service-picklists-decode:'+err.message);}
+    }
+    const decoded=decodeServiceSnapshot(svcRes.body,context,cachedServicePicklists,await getTimezone());
+    decoded.snapshot.fundingSources=await readStoredFunding(wire,decoded.groupId);
+    return {...decoded,serviceBody:svcRes.body,picklists:cachedServicePicklists};
+  };
   const exit=async()=>{if(await page.locator('[id="ServiceView.exit"]').isVisible()){await page.locator('[id="ServiceView.exit"]').click();await page.locator('[id="ServiceView.exit"]').waitFor({state:'hidden'});await ready();}};
   const open=async context=>{
     id(context.clientId);id(context.serviceId);id(context.providerId);guard();
@@ -116,15 +206,92 @@ export function createServiceUi({page}) {
     return decoded.rows;
   };
   const listFundingSources=input=>withPageLock(page,async()=>{
+    if(!input||typeof input!=='object')throw Error('Funding source lookup input required');
+    const wire=getSessionWire(page,base);
+    if(wire){
+      try{
+        await assertReady();
+        return await listFundingSourcesFast(input,wire);
+      }catch(err){
+        if(!(err instanceof GwtDtoUnsupportedError)||!input.context)throw err;
+      }
+    }
+    if(!input.context)throw Error('Active session wire or service context required');
     await open(input.context);
-    try{const wire=await searchFunds();try{return await fundOptions(wire,input);}finally{await page.locator('[id="FundServicesSearchPopup.cancel"]').click();}}finally{await exit();}
+    try{const w=await searchFunds();try{return await fundOptions(w,input);}finally{await page.locator('[id="FundServicesSearchPopup.cancel"]').click();}}finally{await exit();}
   });
-  const inspect=context=>withPageLock(page,async()=>{await open(context);try{return await read();}finally{await exit();}});
+  const inspect=context=>withPageLock(page,async()=>{
+    const wire=getSessionWire(page,base);
+    if(wire){
+      try{return (await inspectFast(context,wire)).snapshot;}
+      catch(err){if(!(err instanceof GwtDtoUnsupportedError))throw err;}
+    }
+    await open(context);try{return await read();}finally{await exit();}
+  });
   const fillDate=async(prefix,value)=>{
     const parts=await page.evaluate(value=>{const d=new Date(value);const rebuilt=new Date(d.getFullYear(),d.getMonth(),d.getDate(),d.getHours(),d.getMinutes(),d.getSeconds());if(rebuilt.getTime()!==d.getTime())throw Error('Ambiguous local time');return {Month:String(d.getMonth()+1).padStart(2,'0'),Day:String(d.getDate()).padStart(2,'0'),Year:String(d.getFullYear()),Hour:String(d.getHours()%12||12),Minute:String(d.getMinutes()).padStart(2,'0'),Second:String(d.getSeconds()).padStart(2,'0'),'AM/PM':d.getHours()<12?'AM':'PM'};},value);
     for(const [part,value]of Object.entries(parts)){const field=page.getByLabel(prefix+' '+part,{exact:true});if(['Month','Day','Year'].includes(part)){await field.fill(value);await field.press('Tab');}else await field.selectOption(value);}
   };
+  const completeFast=async(context,expected,beforeSave,wire)=>{
+    const current=await inspectFast(context,wire);
+    if(matches(current.snapshot,expected))return current.snapshot;
+    if(current.snapshot.fundingSources.length)throw Error('Existing funding differs; manual reconciliation required');
+    const findPicklistId=(listCode,itemCode,itemName)=>{
+      const rows=current.picklists.get(listCode)??[];
+      const hit=rows.filter(r=>r.active&&!r.isHeader&&(r.code===itemCode||r.name===itemName));
+      if(hit.length!==1||!Number.isSafeInteger(hit[0].id)||hit[0].id<=0)throw new GwtDtoUnsupportedError('missing-need-picklist:'+itemCode);
+      return hit[0].id;
+    };
+    const closedId=findPicklistId('STATUS','STATUS_CLOSED','Closed');
+    const fullyMetId=findPicklistId('SERVICEOUTCOME','SERVICE_OUTCOME_FULLY_MET','Fully Met');
+    let fundInfos=[];
+    if(expected.fundingSources.length){
+      const options=await listFundingSourcesFast({providerId:context.providerId,serviceCodeId:current.serviceCodeId},wire);
+      for(const fund of expected.fundingSources){
+        const exact=options.filter(f=>f.fundId===fund.fundId&&f.fundCycleId===fund.fundCycleId&&f.name===fund.name);
+        if(exact.length!==1||options.filter(f=>f.name===fund.name).length!==1)throw Error('Funding source unavailable or ambiguous');
+      }
+      const infoReqs=expected.fundingSources.map(f=>buildServiceRpcRequest(base,wire,'FundManagerService','getFundInfoWithFundingCycle',['I','java.lang.Integer/3438268394'],[String(f.fundId),'6',String(f.fundCycleId)]));
+      const infoRes=await postGwtBatch(page,infoReqs);
+      for(const r of infoRes)if(r.status!==200||!r.body.startsWith('//OK['))throw new GwtDtoUnsupportedError('fund-info-read-failed');
+      fundInfos=infoRes;
+    }
+    const rpcs=buildDirectServiceSaveRpcs({moduleBaseUrl:base,wire,serviceBody:current.serviceBody,expectedContext:context,expected,closedId,fullyMetId,fundInfos});
+    if(rpcs.checkCompatRequests.length){
+      const compatRes=await postGwtBatch(page,rpcs.checkCompatRequests);
+      for(const r of compatRes){
+        if(r.status!==200||!r.body.startsWith('//OK['))throw new GwtDtoUnsupportedError('fund-compat-http');
+        if(r.body!=='//OK[0,1,["java.util.ArrayList/4159755760"],0,7]')throw new GwtDtoUnsupportedError('fund-compat-response');
+      }
+    }
+    if(rpcs.validateFunds){
+      const valRes=await postGwtRpc(page,rpcs.validateFunds);
+      if(valRes.status!==200||!valRes.body.startsWith('//OK['))throw new GwtDtoUnsupportedError('fund-validate-http');
+      if(valRes.body!=='//OK[0,3,0,2,1,["com.bowmansystems.sp5.core.client.dto.Pair/2771141758","java.lang.Boolean/476441737","java.util.ArrayList/4159755760"],0,7]')throw new GwtDtoUnsupportedError('fund-validate-response');
+    }
+    await beforeSave();
+    const needRes=await postGwtRpc(page,rpcs.saveNeeds);
+    if(needRes.status!==200||!needRes.body.startsWith('//OK['))throw Error('Service need save failed');
+    const svcRes=await postGwtRpc(page,rpcs.saveService);
+    if(svcRes.status!==200||!svcRes.body.startsWith('//OK['))throw Error('Service save failed');
+    if(rpcs.saveFunds){
+      const fundRes=await postGwtRpc(page,rpcs.saveFunds);
+      if(fundRes.status!==200||fundRes.body!=='//OK[0,1,["java.util.ArrayList/4159755760"],0,7]')throw Error('Service funding save failed');
+    }
+    const saved=(await inspectFast(context,wire)).snapshot;
+    if(!matches(saved,expected))throw Error('Service UI readback mismatch');
+    return saved;
+  };
   const complete=(context,expected,beforeSave)=>withPageLock(page,async()=>{
+    const wire=getSessionWire(page,base);
+    if(wire){
+      let committed=false;
+      try{
+        return await completeFast(context,expected,async()=>{committed=true;await beforeSave();},wire);
+      }catch(err){
+        if(committed||!(err instanceof GwtDtoUnsupportedError))throw err;
+      }
+    }
     await open(context);let attempted=false;
     try{
       const current=await read();if(matches(current,expected))return current;

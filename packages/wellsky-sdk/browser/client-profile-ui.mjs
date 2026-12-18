@@ -1,10 +1,12 @@
 import {pageConnection} from './connection.mjs';
 import {normalizeProfileAlias} from './client-profile.mjs';
-import {getSessionWire,readClientRecordHql} from './gwt-wire.mjs';
+import {decodeMappedResponse} from './gwt-mapped.mjs';
+import {buildMappedRequest,buildPicklistDataRequest,decodeGwtPicklistData,getSessionWire,postGwtBatch,readClientRecordHql} from './gwt-wire.mjs';
 import {withPageLock} from './page-lock.mjs';
 
 const nameLabels={firstName:'Client First Name',middleName:'Client Middle Name',lastName:'Client Last Name',suffix:'Client Suffix'};
 const rowLabels={search_alias:'Alias',socSecNo:'Social Security',nameDataQuality:'Name Data Quality',ssnDataQuality:'SSN Data Quality',veteranStatus:'U.S. Military Veteran?',sex:'Sex'};
+const PROFILE_PICKLISTS=[['nameDataQuality','NAMEDATAQUALITY'],['ssnDataQuality','SSNDATAQUALITY'],['veteranStatus','ENHANCEDYESNO'],['sex','HUD_SEX']];
 const id=n=>{if(!Number.isSafeInteger(n)||n<=0)throw Error('Positive client ID required');};
 
 // Runs inside the page. Only a classification leaves the DOM, never validation text.
@@ -63,7 +65,50 @@ export function createClientProfileUi({page}) {
   }
   return {values,choices};
  };
- const inspect=clientId=>withPageLock(page,async()=>{await open(clientId);try{return await read();}finally{await cancel();}});
+ let cachedPicklistPolicy,cachedChoices;
+ const inspectFast=async(clientId,wire)=>{
+  id(clientId);if(new URL(page.url()).origin+new URL(page.url()).pathname!==base+'index.html')throw Error('Configured application page required');await ready();
+  if(await page.locator('[role=dialog]:visible').count())throw Error('Close dialogs before profile workflow');
+  const hql=`SELECT c.clientId AS clientId, c.active AS active, c.firstName AS firstName, c.middleName AS middleName, c.lastName AS lastName, c.suffix AS suffix, c.searchAlias AS search_alias, c.socSecNo AS socSecNo, c.nameDataQualityValue.name AS nameDataQuality, c.ssnDataQualityValue.name AS ssnDataQuality, c.veteranStatus.name AS veteranStatus, c.sex.name AS sex FROM SpClient AS c WHERE c.clientId = ${clientId}`;
+  const needChoices=!cachedChoices||cachedPicklistPolicy!==wire.policy;
+  const reqs=[buildMappedRequest(base,wire,hql,5)];
+  if(needChoices)reqs.push(buildPicklistDataRequest(base,wire,PROFILE_PICKLISTS.map(([,c])=>c)));
+  const [clientRes,plRes]=await postGwtBatch(page,reqs);
+  if(clientRes.status!==200)throw Error('Client Record HQL read failed');
+  const data=decodeMappedResponse(clientRes.body);
+  if(data.total!==1||data.rows.length!==1)throw Error('Client Record HQL row missing');
+  const row=data.rows[0];
+  if(row.clientId!==clientId||row.active!==true)throw Error('Active Client Record unavailable');
+  const str=v=>v===null||v===undefined?'':typeof v==='string'?v:(()=>{throw Error('Invalid Client Record field');})();
+  const values={
+   firstName:str(row.firstName),middleName:str(row.middleName),lastName:str(row.lastName),suffix:str(row.suffix),
+   search_alias:str(row.search_alias),socSecNo:str(row.socSecNo),
+   nameDataQuality:str(row.nameDataQuality),ssnDataQuality:str(row.ssnDataQuality),veteranStatus:str(row.veteranStatus),sex:str(row.sex),
+  };
+  if(values.socSecNo&&!/^[0-9X]{1,9}$/.test(values.socSecNo))throw Error('Unexpected stored SSN format');
+  if(needChoices){
+   if(!plRes||plRes.status!==200||!plRes.body.startsWith('//OK['))throw Error('Profile picklists unavailable');
+   const map=decodeGwtPicklistData(plRes.body);
+   const next={};
+   for(const [field,code] of PROFILE_PICKLISTS){
+    const opts=(map.get(code)??[]).filter(v=>v.active&&!v.isHeader&&typeof v.name==='string'&&v.name).map(v=>v.name);
+    if(!opts.length)throw Error('Empty profile picklist: '+code);
+    next[field]=opts;
+   }
+   cachedPicklistPolicy=wire.policy;cachedChoices=next;
+  }
+  const choices=Object.fromEntries(Object.entries(cachedChoices).map(([k,v])=>[k,[...v]]));
+  for(const [field] of PROFILE_PICKLISTS)if(values[field]&&!choices[field].includes(values[field]))throw Error('Stored profile choice missing from picklist');
+  return {values,choices};
+ };
+ const inspect=clientId=>withPageLock(page,async()=>{
+  const wire=getSessionWire(page,base);
+  if(wire){
+   try{return await inspectFast(clientId,wire);}
+   catch(err){if(err.message==='Configured application page required'||err.message==='Close dialogs before profile workflow'||err.message==='Positive client ID required')throw err;}
+  }
+  await open(clientId);try{return await read();}finally{await cancel();}
+ });
  const updateSex=({clientId,sex,expected,beforeSave,afterSaveClick,requireUnchangedSex=false,normalizeAliasParentheses=false})=>withPageLock(page,async()=>{
   await open(clientId);let attempted=false,verified=false;
   try{

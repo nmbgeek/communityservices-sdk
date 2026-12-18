@@ -53,9 +53,15 @@ export function createDateOfBirth({api,ui,store,entryBackfill}){
     typeof api.enrollments?.updateEntryAssessment!=='function'))fail('entry assessment code, enrollment reader and writer required for backfill');
  const canBackfill=input=>entryBackfill?.assessmentCode===input.assessmentCode;
  const readEvidence=async input=>{
-  const rawClients=await api.clients.get({path:{clientId:input.clientId}}),rows=toItems(rawClients);
+  const [clientsResult,answersResult]=await Promise.allSettled([
+   api.clients.get({path:{clientId:input.clientId}}),
+   api.assessmentsMobile.getAnswers({path:{clientId:input.clientId,assessmentCode:input.assessmentCode}}),
+  ]);
+  if(clientsResult.status==='rejected')throw clientsResult.reason;
+  const rawClients=clientsResult.value,rows=toItems(rawClients);
   if(!complete(rawClients,rows)||rows.length!==1||rows[0].clientId!==input.clientId||rows[0].isActive===false)fail('active client readback unavailable');
-  const client=rows[0],rawAnswers=await api.assessmentsMobile.getAnswers({path:{clientId:input.clientId,assessmentCode:input.assessmentCode}}),answers=toItems(rawAnswers);
+  if(answersResult.status==='rejected')throw answersResult.reason;
+  const client=rows[0],rawAnswers=answersResult.value,answers=toItems(rawAnswers);
   if(!complete(rawAnswers,answers))throw unavailable();
   const dob=answers.filter(q=>q.virt_field_name==='SVPPROFDOB');
   if(dob.length!==1||dob[0].question_type!=='date')fail('assessment must expose one DOB date question');

@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   attachSessionWire,
+  buildPicklistDataRequest,
   clearSessionWire,
   decodeGwtDate,
   decodeGwtHouseholdClientIds,
+  decodeGwtPicklistData,
   getSessionWire,
   readClientRecordHql,
   setSessionWire,
@@ -12,16 +14,26 @@ import {
 import {
   buildAddHouseholdMembersRpc,
   buildCreateInterimUpdateRpc,
+  buildSaveExitRpc,
   decodeGwtLongToken,
   encodeGwtLong,
   GwtDtoUnsupportedError,
   SP_ENTRY_EXIT_TYPE,
 } from '../browser/gwt-dto.mjs';
+import {
+  buildDirectServiceSaveRpcs,
+  buildFundBalanceQuery,
+  decodeServiceSnapshot,
+} from '../browser/gwt-service.mjs';
 import {validateStoredExitDetails} from '../browser/exit-details.mjs';
 import {attachAuthentication} from '../browser/session-authentication.mjs';
 import {createPlaywrightGwtSession} from '../browser/playwright-session.mjs';
+import {createClientProfileUi} from '../browser/client-profile-ui.mjs';
+import {createClientWorkflows} from '../browser/client-workflows.mjs';
 import {createDateOfBirthUi} from '../browser/date-of-birth-ui.mjs';
+import {createHouseholdExitUi} from '../browser/household-exit.mjs';
 import {createHouseholdUi} from '../browser/households-ui.mjs';
+import {createServiceUi} from '../browser/service-ui.mjs';
 import {createEnrollmentWorkflow} from '../browser/enrollment-workflow.mjs';
 import {createInMemoryGwtMutationStore, GwtEnrollmentHelpers} from '../dist/esm/index.js';
 
@@ -496,4 +508,495 @@ test('exitHousehold uses single-open saveExit(input, beforeSave) and bypasses re
   assert.equal(saveCalls, 1);
   assert.equal(readDetailCalls, 0);
   assert.equal(providerCalls, 2); // 1 for entry + 1 for exit
+});
+
+
+function makePicklistDataResponse(entries) {
+  // Build a valid PicklistData[] GWT-RPC response for unit tests.
+  const strs = [
+    '[Lcom.bowmansystems.sp5.core.client.dto.PicklistData;/181020494',
+    'com.bowmansystems.sp5.core.client.dto.PicklistData/3492091038',
+    'java.util.ArrayList/4159755760',
+    'com.bowmansystems.sp5.model.client.SpPicklistValue/12449620',
+    'com.bowmansystems.sp5.model.client.SpPicklist/1400690460',
+    'java.lang.Boolean/476441737',
+    'java.lang.Integer/3438268394',
+  ];
+  const intern = s => {
+    const i = strs.indexOf(s);
+    if (i >= 0) return i + 1;
+    strs.push(s);
+    return strs.length;
+  };
+  const fwd = [1, entries.length];
+  for (const {code, values} of entries) {
+    fwd.push(2); // PicklistData
+    fwd.push(3, values.length); // ArrayList
+    for (const v of values) {
+      fwd.push(4); // SpPicklistValue (28 fields)
+      for (let f = 1; f <= 28; f++) {
+        if (f === 1) fwd.push(6, v.active === false ? 0 : 1);
+        else if (f === 5) fwd.push(v.code ? intern(v.code) : 0);
+        else if (f === 8) fwd.push(v.displayOrder != null ? 7 : 0, ...(v.displayOrder != null ? [v.displayOrder] : []));
+        else if (f === 9) fwd.push(6, v.isHeader ? 1 : 0);
+        else if (f === 14) fwd.push(intern(v.name));
+        else if (f === 18) fwd.push(7, v.id);
+        else fwd.push(0);
+      }
+    }
+    fwd.push(5); // SpPicklist (24 fields)
+    for (let f = 1; f <= 24; f++) {
+      if (f === 2) fwd.push(intern(code));
+      else if (f === 13) fwd.push(7, 1);
+      else fwd.push(0);
+    }
+  }
+  return `//OK[${fwd.reverse().join(',')},${JSON.stringify(strs)},0,7]`;
+}
+
+function makeExitReadyEntryExit({enrollmentId = 500, clientId = 10, startDate = '2026-10-15T16:00:00Z'} = {}) {
+  const startLong = encodeGwtLong(Date.parse(startDate));
+  const strings = [
+    SP_ENTRY_EXIT_TYPE,
+    'java.lang.Boolean/476441737',
+    'com.bowmansystems.sp5.model.client.SpClient/2969274061',
+    '',
+    'java.lang.Integer/3438268394',
+    'java.util.Date/3385151746',
+    'SyntheticFirst',
+    'SyntheticLast',
+    'com.bowmansystems.sp5.model.client.SpProvider/4292377036',
+    'Synthetic Program',
+    'com.bowmansystems.sp5.model.client.SpPicklistValue/12449620',
+    'EETYPE_HUD',
+    'HUD',
+  ];
+  // Match exact SpEntryExit field anchors:
+  // entryDateIdx-1 = destinationId (0), entryDateIdx+3 = exitDate (0), entryDateIdx+8 = destinationOther (0),
+  // entryDateIdx+9 = SpProvider, followed by 9 nulls before SpPicklistValue (typeEntryExit).
+  const forward = [
+    1, 2, 1, // obj 1 SpEntryExit, obj 2 Boolean(true)
+    3, -2, 4, 2, 0, 5, clientId, 7, 8, // obj 3 SpClient, obj 4 Boolean(false), obj 5 Int(clientId)
+    0, // destinationId (null before entryDate)
+    6, `'${startLong}'`, // entryDate
+    5, enrollmentId, // entryExitId
+    0, // groupUid
+    0, // exitDate
+    0, // exitSubgroupId
+    0, // groupId
+    0, // reserved
+    0, // householdId (anchor.hhItemIndex)
+    0, // destinationOther
+    9, 10, -2, -4, 0, 0, // SpProvider (with backrefs to -2, -4)
+    0, 0, 0, 0, 0, 0, 0, 0, 0, // -9 reasonOther .. -1 before SpPicklistValue
+    11, -2, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 13, -5, // SpPicklistValue + backref to Int(clientId) AFTER destIdIdx!
+  ];
+  return `//OK[${forward.reverse().join(',')},${JSON.stringify(strings)},0,7]`;
+}
+
+function makeSyntheticServiceResponse({
+  clientId = 986, serviceId = 403, needId = 404, groupId = 352, providerId = 13705, serviceCodeId = 183,
+  needStatusId = 541, needOutcomeId = null,
+  startIso = '2026-12-01T17:00:00Z', endIso = '2026-12-01T17:00:00Z',
+  faStartIso = null, faEndIso = null, faAmount = 100, faTypeId = 23396,
+  serviceNote = 'Synthetic note', ssvfTypeName = 'Shallow Subsidy', occupiedDependentSlot = false,
+} = {}) {
+  const strs = [
+    'com.bowmansystems.sp5.model.client.SpNeedService/1907906373',
+    'java.lang.Boolean/476441737',
+    'java.lang.Integer/3438268394',
+    'com.bowmansystems.sp5.model.client.SpServiceCode/1067446744',
+    'com.bowmansystems.sp5.model.client.SpNeed/1239554244',
+    'com.bowmansystems.sp5.model.client.SpNeedServiceGroup/1392622290',
+    'com.bowmansystems.sp5.model.client.SpProviderSpecificService/3606644574',
+    'com.bowmansystems.sp5.model.client.SpProvider/4292377036',
+    'com.bowmansystems.sp5.model.client.SpPicklistValue/12449620',
+    'com.bowmansystems.sp5.model.client.SpUser/3671786198',
+    'java.util.Date/3385151746',
+    'java.lang.Double/858496421',
+  ];
+  const intern = s => { const i = strs.indexOf(s); if (i >= 0) return i + 1; strs.push(s); return strs.length; };
+  const dateTok = iso => iso === null ? [0] : [11, `'${encodeGwtLong(Date.parse(iso))}'`];
+  const intTok = n => n === null ? [0] : [3, n];
+  const fwd = [];
+  // Items 0..6: SpNeedService header (obj 1 = SpNeedService, obj 2 = Boolean(true), obj 3 = Int(clientId))
+  fwd.push(1, 2, 1, 0, 0, 0, 3, clientId);
+  // SpServiceCode (30 items: sc+0..sc+29; obj 4 = SpServiceCode, sc+11 = Boolean(false) = obj 5!)
+  const scStart = fwd.length;
+  fwd.push(4, -2, -2, intern('BH-3800.7000'), 0, 0, 0, 0, 0, intern('Rent'), intern('Service'), 2, 0); // sc+0..sc+11 (obj 5 = Boolean(false))
+  for (let k = 12; k < 30; k++) {
+    if (k === 22) fwd.push(3, serviceCodeId);
+    else if (k === 29) fwd.push(3, 5069);
+    else fwd.push(0);
+  }
+  void scStart;
+  // SpNeedService.serviceCodeId right after SpServiceCode
+  fwd.push(3, serviceCodeId);
+  // SpNeed (37 items: need+0..need+36, followed by needId on SpNeedService = groupIdx - 1 => groupIdx - needIdx === 38!)
+  fwd.push(5); // need+0
+  fwd.push(-2); // need+1 (Boolean true)
+  fwd.push(0, 0, 0, 0); // need+2..5
+  fwd.push(3, clientId); // need+6
+  fwd.push(-4); // need+7 (SpServiceCode backref)
+  fwd.push(3, serviceCodeId); // need+8
+  fwd.push(-2); // need+9
+  for (let k = 10; k <= 17; k++) fwd.push(0);
+  fwd.push(3, needId); // need+18
+  fwd.push(0, 0); // need+19..20
+  fwd.push(...intTok(needOutcomeId)); // need+21
+  fwd.push(0, 0); // need+22..23
+  // Count objects before need+24: obj1..3 (header), obj4..7 (SpServiceCode: sc, boolF, sc+22, sc+29), obj8 (svcCodeId),
+  // obj9 (SpNeed), obj10 (clientId), obj11 (serviceCodeId), obj12 (needId), [optional obj13 needOutcomeId], next is need+24!
+  const needProvCreateObj = needOutcomeId === null ? 13 : 14;
+  fwd.push(3, 3); // need+24 (providerCreatingId)
+  fwd.push(3, providerId); // need+25
+  fwd.push(0); // need+26
+  fwd.push(-needProvCreateObj); // need+27 -> backref to need+24 (shifts by -1 when needOutcomeId is inserted!)
+  fwd.push(0, 0, 0); // need+28..30
+  fwd.push(...intTok(needStatusId)); // need+31
+  fwd.push(0, 0, 0, 0, 3, 3614); // need+32..36
+  fwd.push(3, needId); // need+37 = groupIdx - 1
+  // SpNeedServiceGroup + 13 items before SpProviderSpecificService:
+  // provSvcIdx-13 = groupId, -12 = serviceId, -4 = endDate, -2 = providerId, -1 = startDate
+  fwd.push(6); // groupIdx
+  fwd.push(3, groupId); // provSvcIdx-13
+  fwd.push(3, serviceId); // provSvcIdx-12
+  fwd.push(0, 0, 0, 0, 0, 0, 0); // -11..-5
+  fwd.push(...dateTok(endIso)); // -4
+  fwd.push(0); // -3
+  fwd.push(3, providerId); // -2
+  fwd.push(...dateTok(startIso)); // -1
+  fwd.push(7); // provSvcIdx = SpProviderSpecificService
+  // SpProvider (144 items: prov2Idx..prov2Idx+143)
+  fwd.push(8);
+  for (let k = 1; k < 144; k++) fwd.push(0);
+  // SSVF note block starting at noteIdx = prov2Idx + 144:
+  fwd.push(serviceNote === null ? 0 : intern(serviceNote)); // note+0
+  fwd.push(-2); // note+1 = Boolean(true)
+  for (let k = 2; k <= 9; k++) fwd.push(0);
+  fwd.push(-5); // note+10 = Boolean(false)
+  for (let k = 11; k <= 14; k++) fwd.push(0);
+  fwd.push(-5); // note+15 = Boolean(false)
+  fwd.push(0); // note+16
+  for (let k = 17; k <= 22; k++) fwd.push(k === 18 && occupiedDependentSlot ? intern('occupied') : 0);
+  fwd.push(faAmount === null ? 0 : 12, ...(faAmount === null ? [] : [faAmount])); // note+23
+  fwd.push(...dateTok(faEndIso)); // note+24
+  fwd.push(...dateTok(faStartIso)); // note+25
+  fwd.push(0); // note+26
+  fwd.push(...intTok(faTypeId)); // note+27
+  fwd.push(0, 0); // note+28..29
+  fwd.push(0); // note+30 (otherText)
+  if (ssvfTypeName) {
+    fwd.push(9); // note+31 = SpPicklistValue
+    for (let f = 1; f <= 28; f++) fwd.push(f === 14 ? intern(ssvfTypeName) : 0);
+  } else {
+    fwd.push(0);
+  }
+  fwd.push(10, -needProvCreateObj); // SpUser + backref to need+24 (also shifts when needOutcomeId is inserted!)
+  return `//OK[${fwd.reverse().join(',')},${JSON.stringify(strs)},0,7]`;
+}
+
+function makeSyntheticFundInfoResponse(fundId = 12) {
+  const strs = [
+    'com.bowmansystems.sp5.core.client.dto.FundInfo/65832652',
+    'com.bowmansystems.sp5.model.client.SpFund/2331492500',
+    'java.lang.Boolean/476441737',
+    'java.lang.Integer/3438268394',
+    'VA',
+    'com.bowmansystems.sp5.model.client.SpFundEnforcement/2345137065',
+  ];
+  // obj 1 = FundInfo, obj 2 = SpFund, obj 3 = Boolean(true), obj 4 = Int(fundId)
+  const fwd = [1, 2, 3, 1, 4, fundId, 5, -3, 0, 6];
+  return `//OK[${fwd.reverse().join(',')},${JSON.stringify(strs)},0,7]`;
+}
+
+test('decodeGwtPicklistData decodes active/header picklists and rejects malformed responses', () => {
+  const req = buildPicklistDataRequest(BASE, WIRE, ['HUD_SEX', 'EEDESTINATION']);
+  assert.equal(req.url, BASE + 'service/PicklistService');
+  assert.ok(req.body.includes('|getPicklistData|'));
+  const body = makePicklistDataResponse([
+    {code: 'HUD_SEX', values: [{id: 1, code: 'SEX_F', name: 'Female', active: true}, {id: 2, code: 'SEX_H', name: '---Header---', active: true, isHeader: true}, {id: 3, code: 'SEX_OLD', name: 'Old', active: false}]},
+    {code: 'EEDESTINATION', values: [{id: 10, code: 'D1', name: 'Completed (HUD)', active: true}]},
+  ]);
+  const map = decodeGwtPicklistData(body);
+  assert.equal(map.get('HUD_SEX').length, 3);
+  assert.deepEqual(map.get('HUD_SEX').filter(v => v.active && !v.isHeader).map(v => v.name), ['Female']);
+  assert.equal(map.get('EEDESTINATION')[0].id, 10);
+  assert.throws(() => decodeGwtPicklistData('//OK[1,["unknown/1"],0,7]'));
+  assert.throws(() => buildPicklistDataRequest(BASE, WIRE, ['bad-code']));
+});
+
+test('readEnrollmentCohort batches multi-member reads into a single cohort pass', async () => {
+  let batchCalls = 0;
+  const ee500 = makeEntryExitResponse({enrollmentId: 500, clientId: 10});
+  const ee501 = makeEntryExitResponse({enrollmentId: 501, clientId: 11});
+  const handleRpc = ({url, body}) => {
+    if (url.endsWith('service/ClientService') && body.includes('|getEntryExit|')) {
+      return {status: 200, body: body.endsWith('|501|') ? ee501 : ee500};
+    }
+    if (url.endsWith('service/HouseholdService')) return {status: 200, body: '//OK[0,0,1,["java.util.LinkedHashMap/3008245022"],0,7]'};
+    if (url.endsWith('service/MetaQueryService')) {
+      if (body.includes('FROM SpEntryExitReview')) return {status: 200, body: mappedOk([])};
+      if (body.includes('e.destinationOther')) {
+        return {status: 200, body: mappedOk([
+          {enrollmentId: 500, clientId: 10, groupId: 'g-1', projectExitDate: null, destination: null, destinationCode: null, destinationOther: null, reasonForLeaving: null, reasonForLeavingCode: null, reasonForLeavingOther: null, rentalSubsidyType: null, legacySubsidy: null, exitSubgroupId: null},
+          {enrollmentId: 501, clientId: 11, groupId: 'g-1', projectExitDate: null, destination: null, destinationCode: null, destinationOther: null, reasonForLeaving: null, reasonForLeavingCode: null, reasonForLeavingOther: null, rentalSubsidyType: null, legacySubsidy: null, exitSubgroupId: null},
+        ])};
+      }
+      if (body.includes('FROM SpEntryExit')) {
+        return {status: 200, body: mappedOk([
+          {enrollmentId: 500, clientId: 10, projectStartDate: new Date('2026-10-15T16:00:00Z'), groupId: 'g-1', householdId: 30, providerId: 2, enrollmentType: 'HUD'},
+          {enrollmentId: 501, clientId: 11, projectStartDate: new Date('2026-10-15T16:00:00Z'), groupId: 'g-1', householdId: 30, providerId: 2, enrollmentType: 'HUD'},
+        ])};
+      }
+    }
+    throw new Error('Unexpected RPC: ' + url + ' :: ' + body);
+  };
+  const page = {
+    url: () => BASE + 'index.html#mainPage',
+    setDefaultTimeout: () => {},
+    locator: () => ({count: async () => 0}),
+    evaluate: async (fn, arg) => {
+      if (arg === undefined || Array.isArray(arg)) return false;
+      batchCalls++;
+      if (arg?.requests) return arg.requests.map(handleRpc);
+      return handleRpc(arg);
+    },
+  };
+  setSessionWire(page, BASE, WIRE);
+  const session = createPlaywrightGwtSession({page, tenant: 'tenant-a', moduleBaseUrl: BASE});
+  const snaps = await session.readEnrollmentCohort([{clientId: 10, enrollmentId: 500}, {clientId: 11, enrollmentId: 501}]);
+  assert.equal(snaps.length, 2);
+  assert.equal(snaps[0].enrollmentId, 500);
+  assert.equal(snaps[1].enrollmentId, 501);
+  assert.equal(snaps[0].members.length, 2);
+  // Base batch + group batch = 2 round trips for the entire cohort instead of 2 * N.
+  assert.equal(batchCalls, 2);
+});
+
+test('client-workflows listAttachments runs nav-free when session wire is active', async () => {
+  let gotoCalls = 0;
+  const page = {
+    url: () => BASE + 'index.html#mainPage',
+    goto: async () => { gotoCalls++; },
+    locator: () => ({count: async () => 0}),
+    waitForFunction: async () => {},
+    evaluate: async (fn, arg) => {
+      if (arg?.url?.endsWith('service/MetaQueryService') && arg.body.includes('FROM SpClient')) {
+        return {status: 200, body: mappedOk([{clientId: 10, active: true}])};
+      }
+      if (arg?.url?.endsWith('service/MetaQueryService') && arg.body.includes('SpFileAttachmentLink')) {
+        return {status: 200, body: mappedOk([{attachmentId: 77, entityId: 10, entityType: 'CLIENT', entityName: 'Client Profile', name: 'id.pdf', extension: 'pdf', description: 'ID'}])};
+      }
+      throw new Error('Unexpected evaluate: ' + JSON.stringify(arg));
+    },
+  };
+  setSessionWire(page, BASE, WIRE);
+  const workflows = createClientWorkflows({page, store: createInMemoryGwtMutationStore()});
+  const files = await workflows.listAttachments(10);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].attachmentId, 77);
+  assert.equal(gotoCalls, 0);
+});
+
+test('buildSaveExitRpc builds standalone and household exits with backref remapping and fails closed on drift', () => {
+  const eeBody = makeExitReadyEntryExit({enrollmentId: 500, clientId: 10});
+  const snapshot = {projectStartDate: '2026-10-15T16:00:00Z', members: [{clientId: 10, enrollmentId: 500}]};
+  const standaloneRpc = buildSaveExitRpc({
+    moduleBaseUrl: BASE, wire: WIRE, entryExitBody: eeBody,
+    input: {clientId: 10, enrollmentId: 500, clientIds: [10], exitDate: '2026-10-20T16:00:00Z', destination: 'Other', reasonForLeaving: 'Other', destinationDetails: {kind: 'other', explanation: 'Moved'}, reasonForLeavingOther: 'Personal'},
+    snapshot, destinationId: 101, reasonLeavingId: 202, rentalSubsidyTypeId: null,
+  });
+  assert.ok(standaloneRpc.body.includes('|updateEntryExit|'));
+  assert.ok(!standaloneRpc.body.includes('|updateEntryExitWithHouseholdMembers|'));
+  assert.ok(standaloneRpc.body.includes('|Moved|'));
+  assert.ok(standaloneRpc.body.includes('|Personal|'));
+
+  const hhRpc = buildSaveExitRpc({
+    moduleBaseUrl: BASE, wire: WIRE, entryExitBody: eeBody,
+    input: {clientId: 10, enrollmentId: 500, clientIds: [10, 11], exitDate: '2026-10-20T16:00:00Z', destination: 'Rental by client, with ongoing housing subsidy', reasonForLeaving: 'Completed program', destinationDetails: {kind: 'rental-subsidy', rentalSubsidyType: 'VASH'}},
+    snapshot: {projectStartDate: '2026-10-15T16:00:00Z', members: [{clientId: 10, enrollmentId: 500}, {clientId: 11, enrollmentId: 501}]},
+    destinationId: 105, reasonLeavingId: 205, rentalSubsidyTypeId: 305,
+  });
+  assert.ok(hhRpc.body.includes('|updateEntryExitWithHouseholdMembers|'));
+  assert.ok(hhRpc.body.includes('|305|'));
+  assert.ok(hhRpc.body.endsWith('|11|0|'));
+
+  // Fails closed on invalid picklist IDs or control characters in Other text.
+  assert.throws(() => buildSaveExitRpc({
+    moduleBaseUrl: BASE, wire: WIRE, entryExitBody: eeBody,
+    input: {clientId: 10, enrollmentId: 500, clientIds: [10], exitDate: '2026-10-20T16:00:00Z', destination: 'Other', reasonForLeaving: 'Completed program', destinationDetails: {kind: 'other', explanation: 'bad|pipe'}},
+    snapshot, destinationId: 101, reasonLeavingId: 202,
+  }), GwtDtoUnsupportedError);
+});
+
+test('wired profileUi.inspect and householdExitUi listOptions/saveExit execute nav-free', async () => {
+  let gotoCalls = 0, exitSavedBody = null;
+  const eeBody = makeExitReadyEntryExit({enrollmentId: 500, clientId: 10});
+  const profilePlBody = makePicklistDataResponse([
+    {code: 'NAMEDATAQUALITY', values: [{id: 1, name: 'Full Name Reported'}]},
+    {code: 'SSNDATAQUALITY', values: [{id: 2, name: 'Full SSN Reported'}]},
+    {code: 'ENHANCEDYESNO', values: [{id: 3, name: 'No (HUD)'}]},
+    {code: 'HUD_SEX', values: [{id: 4, name: 'Female'}, {id: 5, name: 'Male'}]},
+  ]);
+  const exitPlBody = makePicklistDataResponse([
+    {code: 'EEREASONLEAVING', values: [{id: 201, name: 'Completed program'}]},
+    {code: 'EEDESTINATION', values: [{id: 101, name: 'Rental by client, with ongoing housing subsidy (HUD)'}, {id: 102, name: 'Other'}]},
+    {code: 'HUD_RENTALSUBSIDYTYPE', values: [{id: 301, name: 'VASH housing subsidy'}]},
+  ]);
+  const handleRpc = ({url, body}) => {
+    if (url.endsWith('service/PicklistService')) {
+      if (body.includes('HUD_SEX')) return {status: 200, body: profilePlBody};
+      return {status: 200, body: exitPlBody};
+    }
+    if (url.endsWith('service/ClientService')) {
+      if (body.includes('|getEntryExit|')) return {status: 200, body: eeBody};
+      if (body.includes('|updateEntryExit|')) { exitSavedBody = body; return {status: 200, body: '//OK[0,[],0,7]'}; }
+    }
+    if (url.endsWith('service/HouseholdService')) return {status: 200, body: '//OK[0,0,1,["java.util.LinkedHashMap/3008245022"],0,7]'};
+    if (url.endsWith('service/MetaQueryService')) {
+      if (body.includes('FROM SpClient')) {
+        return {status: 200, body: mappedOk([{clientId: 10, active: true, firstName: 'A', middleName: '', lastName: 'B', suffix: '', search_alias: '', socSecNo: '123456789', nameDataQuality: 'Full Name Reported', ssnDataQuality: 'Full SSN Reported', veteranStatus: 'No (HUD)', sex: 'Female'}])};
+      }
+      if (body.includes('FROM SpEntryExitReview')) return {status: 200, body: mappedOk([])};
+      if (body.includes('e.destinationOther')) {
+        return {status: 200, body: mappedOk([{enrollmentId: 500, clientId: 10, projectExitDate: null, destination: null, destinationCode: null, destinationOther: null, reasonForLeaving: null, reasonForLeavingCode: null, reasonForLeavingOther: null, rentalSubsidyType: null, legacySubsidy: null, exitSubgroupId: null}])};
+      }
+      if (body.includes('FROM SpEntryExit')) {
+        return {status: 200, body: mappedOk([{enrollmentId: 500, clientId: 10, projectStartDate: new Date('2026-10-15T16:00:00Z'), groupId: null, householdId: null, providerId: 2, enrollmentType: 'HUD'}])};
+      }
+    }
+    throw new Error('Unexpected RPC: ' + url + ' :: ' + body);
+  };
+  const page = {
+    url: () => BASE + 'index.html#mainPage',
+    goto: async () => { gotoCalls++; },
+    setDefaultTimeout: () => {},
+    waitForFunction: async () => {},
+    locator: () => ({count: async () => 0}),
+    evaluate: async (fn, arg) => {
+      if (typeof arg === 'string') return undefined; // DST check
+      if (arg === undefined || Array.isArray(arg)) return false;
+      if (arg?.requests) return arg.requests.map(handleRpc);
+      return handleRpc(arg);
+    },
+  };
+  setSessionWire(page, BASE, WIRE);
+
+  const profileUi = createClientProfileUi({page});
+  const prof = await profileUi.inspect(10);
+  assert.equal(prof.values.sex, 'Female');
+  assert.equal(prof.values.socSecNo, '123456789');
+  assert.deepEqual(prof.choices.sex, ['Female', 'Male']);
+
+  const exitUi = createHouseholdExitUi({page});
+  const opts = await exitUi.listOptions({clientId: 10, enrollmentId: 500});
+  assert.equal(opts.destinations.length, 2);
+  assert.deepEqual(opts.rentalSubsidyTypes, [{value: 'VASH housing subsidy', name: 'VASH housing subsidy'}]);
+
+  let beforeSaveCalled = false;
+  await exitUi.saveExit({
+    clientId: 10, enrollmentId: 500, clientIds: [10], exitDate: '2026-10-20T16:00:00Z',
+    destination: 'Rental by client, with ongoing housing subsidy', reasonForLeaving: 'Completed program',
+    destinationDetails: {kind: 'rental-subsidy', rentalSubsidyType: 'VASH housing subsidy'},
+  }, async () => { beforeSaveCalled = true; });
+  assert.equal(beforeSaveCalled, true);
+  assert.ok(exitSavedBody?.includes('|updateEntryExit|'));
+  assert.equal(gotoCalls, 0);
+});
+
+test('gwt-service and wired serviceUi support context-free listFundingSources, nav-free inspect, direct complete, and fail-closed drift', async () => {
+  const svcPicklists = new Map([
+    ['STATUS', [{id: 541, code: 'STATUS_IN_PROGRESS', name: 'In Progress', active: true, isHeader: false}, {id: 543, code: 'STATUS_CLOSED', name: 'Closed', active: true, isHeader: false}]],
+    ['SERVICEOUTCOME', [{id: 550, code: 'SERVICE_OUTCOME_FULLY_MET', name: 'Fully Met', active: true, isHeader: false}]],
+    ['HUD_SSVFFINASSISTTYPE', [{id: 23396, code: 'SSVF_FA_SS', name: 'Shallow subsidy financial assistance', active: true, isHeader: false}]],
+  ]);
+  const initialBody = makeSyntheticServiceResponse({needStatusId: 541, needOutcomeId: null, faStartIso: null, faEndIso: null});
+  const savedBody = makeSyntheticServiceResponse({needStatusId: 543, needOutcomeId: 550, faStartIso: '2026-12-01T17:00:00Z', faEndIso: '2026-12-31T17:00:00Z'});
+  const fundInfoBody = makeSyntheticFundInfoResponse(12);
+
+  // Decode works with and without serviceNote, and fails closed when a dependent picklist slot is occupied.
+  const dec = decodeServiceSnapshot(initialBody, {clientId: 986, serviceId: 403, providerId: 13705}, svcPicklists, 'UTC');
+  assert.equal(dec.snapshot.needStatus, 'In Progress');
+  assert.equal(dec.snapshot.needOutcome, '');
+  assert.equal(dec.snapshot.ssvfInformation.typeOfSsvfService, 'Shallow Subsidy');
+  assert.throws(() => decodeServiceSnapshot(makeSyntheticServiceResponse({occupiedDependentSlot: true}), {clientId: 986, serviceId: 403, providerId: 13705}, svcPicklists, 'UTC'), GwtDtoUnsupportedError);
+
+  const q = buildFundBalanceQuery({providerId: 13705, serviceCodeId: 183, codes: {FUND_COMPATIBLE_ALL: 1, FUND_COMPATIBLE_SELECTED: 2, FUND_COMPATIBLE_NOTSELECTED: 3, FUND_AVAILABILITY_ALLOCATED: 4, FUND_AVAILABILITY_OPENALL: 5}});
+  assert.ok(q.includes('SpFundCycleBalanceView') && q.includes('compatibleCodeId = 183'));
+
+  // Build direct RPCs when needOutcomeId shifts from null -> Integer(550) (verifying backref remapping!)
+  const rpcs = buildDirectServiceSaveRpcs({
+    moduleBaseUrl: BASE, wire: WIRE, serviceBody: initialBody,
+    expectedContext: {clientId: 986, serviceId: 403, providerId: 13705, serviceNote: 'Synthetic note'},
+    expected: {financialAssistancePeriod: {start: '2026-12-01T17:00:00Z', end: '2026-12-31T17:00:00Z'}, fundingSources: [{fundId: 12, fundCycleId: 12, name: 'VA', amount: 100}]},
+    closedId: 543, fullyMetId: 550, fundInfos: [{body: fundInfoBody}],
+  });
+  assert.ok(rpcs.saveNeeds.body.includes('|saveNeeds|'));
+  assert.ok(rpcs.saveService.body.includes('|saveService|'));
+  assert.ok(rpcs.saveService.body.includes('|-14|')); // shifted from -13 to -14 after inserting needOutcomeId!
+  assert.ok(rpcs.validateFunds.body.includes('|validateFundRequests|'));
+  assert.ok(rpcs.saveFunds.body.includes('|saveFundingSources|'));
+
+  // Wired serviceUi runs listFundingSources (context-free), inspect, and complete nav-free!
+  let gotoCalls = 0, saved = false, beforeSaveCalls = 0;
+  const plResp = makePicklistDataResponse([
+    {code: 'STATUS', values: [{id: 541, code: 'STATUS_IN_PROGRESS', name: 'In Progress'}, {id: 543, code: 'STATUS_CLOSED', name: 'Closed'}]},
+    {code: 'SERVICEOUTCOME', values: [{id: 550, code: 'SERVICE_OUTCOME_FULLY_MET', name: 'Fully Met'}]},
+    {code: 'HUD_SSVFFINASSISTTYPE', values: [{id: 23396, code: 'SSVF_FA_SS', name: 'Shallow subsidy financial assistance'}]},
+  ]);
+  const handleRpc = ({url, body}) => {
+    if (url.endsWith('service/PicklistService')) return {status: 200, body: plResp};
+    if (url.endsWith('service/ServiceTransactionService')) {
+      if (body.includes('|getService|')) return {status: 200, body: saved ? savedBody : initialBody};
+      if (body.includes('|saveNeeds|') || body.includes('|saveService|')) return {status: 200, body: '//OK[0,[],0,7]'};
+    }
+    if (url.endsWith('service/FundManagerService')) {
+      if (body.includes('|getFundInfoWithFundingCycle|')) return {status: 200, body: fundInfoBody};
+      if (body.includes('|checkFundCompatibility|')) return {status: 200, body: '//OK[0,1,["java.util.ArrayList/4159755760"],0,7]'};
+      if (body.includes('|validateFundRequests|')) return {status: 200, body: '//OK[0,3,0,2,1,["com.bowmansystems.sp5.core.client.dto.Pair/2771141758","java.lang.Boolean/476441737","java.util.ArrayList/4159755760"],0,7]'};
+      if (body.includes('|saveFundingSources|')) { saved = true; return {status: 200, body: '//OK[0,1,["java.util.ArrayList/4159755760"],0,7]'}; }
+    }
+    if (url.endsWith('service/MetaQueryService')) {
+      if (body.includes('FROM SpServiceCode')) return {status: 200, body: mappedOk([{id: 183, code: 'BH-3800.7000'}])};
+      if (body.includes('FUND_COMPATIBLE_ALL')) return {status: 200, body: mappedOk([
+        {id: 1, code: 'FUND_COMPATIBLE_ALL'}, {id: 2, code: 'FUND_COMPATIBLE_SELECTED'}, {id: 3, code: 'FUND_COMPATIBLE_NOTSELECTED'},
+        {id: 4, code: 'FUND_AVAILABILITY_ALLOCATED'}, {id: 5, code: 'FUND_AVAILABILITY_OPENALL'},
+      ])};
+      if (body.includes('FROM SpFundCycleBalanceView')) {
+        return {status: 200, body: mappedOk([{fundId: 12, fundCycleId: 12, name: 'VA', description: '', remainingBalance: null, submissionDeadline: null}])};
+      }
+      if (body.includes('FROM SpNeedServiceGroupFund')) {
+        return {status: 200, body: mappedOk(saved ? [{allocationId: 9, fundId: 12, fundCycleId: 12, name: 'VA', amount: 100}] : [])};
+      }
+    }
+    throw new Error('Unexpected RPC: ' + url + ' :: ' + body);
+  };
+  const page = {
+    url: () => BASE + 'index.html#mainPage',
+    goto: async () => { gotoCalls++; },
+    waitForFunction: async () => {},
+    locator: () => ({count: async () => 0}),
+    evaluate: async (fn, arg) => {
+      if (arg === undefined) return 'UTC';
+      if (arg?.requests) return arg.requests.map(handleRpc);
+      return handleRpc(arg);
+    },
+  };
+  setSessionWire(page, BASE, WIRE);
+  const svcUi = createServiceUi({page});
+  const funds = await svcUi.listFundingSources({providerId: 13705, serviceCode: 'BH-3800.7000'});
+  assert.equal(funds.length, 1);
+  assert.equal(funds[0].name, 'VA');
+
+  const done = await svcUi.complete(
+    {clientId: 986, serviceId: 403, providerId: 13705, serviceNote: 'Synthetic note'},
+    {financialAssistancePeriod: {start: '2026-12-01T17:00:00Z', end: '2026-12-31T17:00:00Z'}, fundingSources: [{fundId: 12, fundCycleId: 12, name: 'VA', amount: 100}], ssvfInformation: {typeOfSsvfService: 'Shallow Subsidy', ssvfFinancialAssistanceType: 'Shallow subsidy financial assistance', ssvfFinancialAssistanceAmount: 100}},
+    async () => { beforeSaveCalls++; },
+  );
+  assert.equal(beforeSaveCalls, 1);
+  assert.equal(done.needStatus, 'Closed');
+  assert.equal(done.needOutcome, 'Fully Met');
+  assert.equal(done.fundingSources[0].allocationId, 9);
+  assert.equal(gotoCalls, 0);
 });

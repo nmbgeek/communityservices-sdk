@@ -1,6 +1,7 @@
 import {pageConnection} from './connection.mjs';
 import {createHash} from 'node:crypto';
 import {decodeMappedResponse} from './gwt-mapped.mjs';
+import {buildMappedRequest,getSessionWire,postGwtRpc} from './gwt-wire.mjs';
 import {SessionInterruptedError,sessionAuthentication} from './session-authentication.mjs';
 import {withPageLock} from './page-lock.mjs';
 import {AttachmentConflictError} from './attachment-conflict.mjs';
@@ -20,11 +21,26 @@ export function createClientWorkflows({page,store}) {
   const guard=()=>{const u=new URL(page.url());if(u.origin+u.pathname!==base+'index.html')throw readinessError('wrong-application');};
   const ready=()=>page.waitForFunction(()=>!document.body.innerText.includes('Processing...')&&!document.body.innerText.includes('Loading...'),null,{timeout:30000});
   let wire;
-  const openClient=async clientId=>{
+  const openClient=async(clientId,{navigate=false}={})=>{
     id(clientId);guard();
     if(await page.locator(loginSelector).count())throw readinessError('login-prompt');
     if(await page.locator('[role=dialog]:visible').count())throw readinessError('dialog-open');
     wire=undefined;
+    if(!navigate){
+      const sessionWire=getSessionWire(page,base);
+      if(sessionWire){
+        if(await sessionAuthentication(page)?.isExpired())throw readinessError('session-expired');
+        const check=await postGwtRpc(page,buildMappedRequest(base,sessionWire,`SELECT c.clientId AS clientId, c.active AS active FROM SpClient AS c WHERE c.clientId = ${id(clientId)}`,5));
+        if(check.status===200&&check.body.startsWith('//OK[')){
+          const data=decodeMappedResponse(check.body);
+          if(data.total===1&&data.rows.length===1&&data.rows[0].clientId===clientId&&data.rows[0].active===true){
+            wire=sessionWire;
+            return;
+          }
+          throw readinessError('wrong-client');
+        }
+      }
+    }
     let captured;
     const listener=async request=>{
       if(request.url()!==base+'service/MetaQueryService'||!request.postData()?.includes('|getMappedResults|'))return;
@@ -147,7 +163,7 @@ export function createClientWorkflows({page,store}) {
       const records=await store.read(scope);if(!Array.isArray(records)||records.length>1)throw Error('Invalid case note journal');const previous=records[0];
       if(previous&&!(await sameIntent(previous.intent,intent)))throw Object.assign(Error('Case note source key conflicts with earlier intent'),{code:'CASE_NOTE_SOURCE_CONFLICT'});
       return withPageLock(page,async()=>{
-      await openClient(clientId);
+      await openClient(clientId,{navigate:true});
       if(!(await mapped(`SELECT g.goalId AS goalId FROM SpGoal AS g WHERE g.active = TRUE AND g.goalId = ${goalId} AND g.clientId = ${clientId}`)).length)throw Error('Goal does not belong to client');
       const match=async()=>{
         const current=await notes(clientId,goalId);

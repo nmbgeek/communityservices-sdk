@@ -315,6 +315,110 @@ export function createPlaywrightGwtSession({page,tenant,moduleBaseUrl}) {
     lastEnrollment={wire,clientId:target.clientId,enrollmentId:target.enrollmentId};
     return {...data,revision:digest(model+JSON.stringify({...data,sessionId:undefined}))};
   };
+  const readEnrollmentCohort=async targets=>{
+    if(!Array.isArray(targets)||!targets.length)throw Error('Enrollment targets required');
+    for(const t of targets){id(t.clientId);id(t.enrollmentId);}
+    const sessionWire=getSessionWire(page,moduleBaseUrl);
+    if(!sessionWire||targets.length===1){
+      const out=[];
+      for(const t of targets)out.push(await readEnrollment(t));
+      return out;
+    }
+    lastEnrollment=undefined;
+    await guard();await closeDialogs();
+    wire=sessionWire;
+    const enrollmentIds=[...new Set(targets.map(t=>t.enrollmentId))];
+    const clientIds=[...new Set(targets.map(t=>t.clientId))];
+    const entryQuery=`SELECT e.entryExitId AS enrollmentId, e.clientId AS clientId, e.entryDate AS projectStartDate, e.groupId AS groupId, e.householdId AS householdId, e.providerId AS providerId, e.typeEntryExit.name AS enrollmentType FROM SpEntryExit AS e WHERE e.active = TRUE AND e.entryExitId IN (${enrollmentIds.join(',')})`;
+    const reviewsQuery=`SELECT r.entryExitId AS enrollmentId, r.entryExitReviewId AS reviewId, r.subgroupId AS subgroupId, r.reviewDate AS reviewDate, r.reviewType.name AS type FROM SpEntryExitReview AS r WHERE r.active = TRUE AND r.entryExitId IN (${enrollmentIds.join(',')}) AND r.pointInTimeType.code = 'EEPOINTINTIME_INTERIM'`;
+    const batch1=[
+      ...enrollmentIds.map(eid=>buildServiceRpcRequest(moduleBaseUrl,wire,'ClientService','getEntryExit',['I'],[eid])),
+      ...clientIds.map(cid=>buildServiceRpcRequest(moduleBaseUrl,wire,'HouseholdService','getCurrentClientHouseholds',['I','Z'],[cid,1])),
+      buildMappedRequest(moduleBaseUrl,wire,entryQuery),
+      buildMappedRequest(moduleBaseUrl,wire,reviewsQuery),
+    ];
+    const res1=await postGwtBatch(page,batch1);
+    const models=new Map();
+    for(let i=0;i<enrollmentIds.length;i++){
+      const r=res1[i];if(r.status!==200||!r.body.startsWith('//OK['))throw Error('Entry read failed');
+      models.set(enrollmentIds[i],r.body);
+    }
+    const hhByClient=new Map();
+    for(let i=0;i<clientIds.length;i++){
+      const r=res1[enrollmentIds.length+i];if(r.status!==200||!r.body.startsWith('//OK['))throw Error('Household read failed');
+      hhByClient.set(clientIds[i],decodeGwtHouseholdClientIds(r.body,clientIds[i]).clientIds);
+    }
+    const entryRows=decodeMapped(res1[enrollmentIds.length+clientIds.length]);
+    const entryById=new Map();
+    for(const t of targets){
+      const matches=entryRows.filter(r=>r.enrollmentId===t.enrollmentId&&r.clientId===t.clientId);
+      entryById.set(t.enrollmentId,validateEntryRow(matches,t));
+    }
+    const allReviews=decodeMapped(res1[enrollmentIds.length+clientIds.length+1]);
+    const groupIds=[...new Set([...entryById.values()].map(e=>e.groupId).filter(v=>v!==null))];
+    const ungroupedIds=[...new Set([...entryById.values()].filter(e=>e.groupId===null).map(e=>e.enrollmentId))];
+    const groupClauses=[];
+    if(groupIds.length)groupClauses.push(`e.groupId IN (${groupIds.map(literal).join(',')})`);
+    if(ungroupedIds.length)groupClauses.push(`e.entryExitId IN (${ungroupedIds.join(',')})`);
+    const exitsQuery=`SELECT e.entryExitId AS enrollmentId, e.clientId AS clientId, e.groupId AS groupId, e.exitDate AS projectExitDate, e.destinationValue.name AS destination, e.destinationValue.code AS destinationCode, e.destinationOther AS destinationOther, e.reasonLeavingValue.name AS reasonForLeaving, e.reasonLeavingValue.code AS reasonForLeavingCode, e.reasonLeavingOther AS reasonForLeavingOther, e.rentalSubsidyType.name AS rentalSubsidyType, e.subsidyValue.name AS legacySubsidy, e.exitSubgroupId AS exitSubgroupId FROM SpEntryExit AS e WHERE e.active = TRUE AND e.client.active = TRUE AND (${groupClauses.join(' OR ')})`;
+    const reviewSubgroups=[...new Set(allReviews.map(r=>r.subgroupId).filter(v=>v!==null))];
+    const batch2=[buildMappedRequest(moduleBaseUrl,wire,exitsQuery)];
+    if(reviewSubgroups.length){
+      batch2.push(buildMappedRequest(moduleBaseUrl,wire,`SELECT r.subgroupId AS subgroupId, r.entryExit.clientId AS clientId FROM SpEntryExitReview AS r WHERE r.active = TRUE AND r.entryExit.active = TRUE AND r.entryExit.client.active = TRUE AND r.subgroupId IN (${reviewSubgroups.map(literal).join(',')})`));
+    }
+    const res2=await postGwtBatch(page,batch2);
+    const allExitRows=decodeMapped(res2[0]);
+    const exitSubgroups=[...new Set(allExitRows.map(r=>r.exitSubgroupId).filter(v=>v!==null))];
+    const exitGroups=new Map();
+    if(exitSubgroups.length){
+      const egRes=await postGwtRpc(page,buildMappedRequest(moduleBaseUrl,wire,`SELECT e.exitSubgroupId AS exitSubgroupId, e.clientId AS clientId, e.entryExitId AS enrollmentId FROM SpEntryExit AS e WHERE e.active = TRUE AND e.client.active = TRUE AND e.exitSubgroupId IN (${exitSubgroups.map(literal).join(',')})`));
+      for(const row of decodeMapped(egRes)){
+        if(!exitGroups.has(row.exitSubgroupId))exitGroups.set(row.exitSubgroupId,[]);
+        exitGroups.get(row.exitSubgroupId).push({clientId:row.clientId,enrollmentId:row.enrollmentId});
+      }
+    }
+    const reviewClientsBySubgroup=new Map();
+    if(reviewSubgroups.length){
+      for(const row of decodeMapped(res2[1])){
+        if(!reviewClientsBySubgroup.has(row.subgroupId))reviewClientsBySubgroup.set(row.subgroupId,[]);
+        reviewClientsBySubgroup.get(row.subgroupId).push(row.clientId);
+      }
+    }
+    return targets.map(target=>{
+      const entry=entryById.get(target.enrollmentId);
+      const exitRows=entry.groupId===null
+        ? allExitRows.filter(r=>r.enrollmentId===target.enrollmentId)
+        : allExitRows.filter(r=>r.groupId===entry.groupId);
+      const members=exitRows.map(r=>({clientId:r.clientId,enrollmentId:r.enrollmentId})).sort((a,b)=>a.clientId-b.clientId);
+      if(!members.length||new Set(exitRows.map(r=>r.enrollmentId)).size!==exitRows.length||!members.some(m=>m.clientId===target.clientId&&m.enrollmentId===target.enrollmentId))throw Error('Enrollment exit list incomplete');
+      const exits=[];
+      for(const raw of exitRows){
+        const {groupId:_gid,destinationOther,reasonForLeavingOther,rentalSubsidyType,legacySubsidy,...row}=raw;
+        if(row.projectExitDate!==null&&(typeof row.projectExitDate!=='string'||!Number.isFinite(Date.parse(row.projectExitDate))))throw Error('Enrollment exit date invalid');
+        for(const field of ['destination','destinationCode','reasonForLeaving','reasonForLeavingCode'])if(row[field]!==null&&(typeof row[field]!=='string'||!row[field]))throw Error('Enrollment exit value invalid');
+        if(row.exitSubgroupId!==null&&(typeof row.exitSubgroupId!=='string'||!row.exitSubgroupId))throw Error('Enrollment exit subgroup invalid');
+        let group=[{clientId:row.clientId,enrollmentId:row.enrollmentId}];
+        if(row.exitSubgroupId!==null){
+          group=exitGroups.get(row.exitSubgroupId)??[];
+          if(!group.some(m=>m.clientId===row.clientId&&m.enrollmentId===row.enrollmentId)||new Set(group.map(m=>m.clientId)).size!==group.length||new Set(group.map(m=>m.enrollmentId)).size!==group.length)throw Error('Enrollment exit subgroup incomplete');
+        }
+        let exitDetails;
+        if(row.projectExitDate!==null){
+          try{exitDetails=validateStoredExitDetails({destination:row.destination,destinationOther,reasonForLeaving:row.reasonForLeaving,reasonForLeavingOther,rentalSubsidyType,legacySubsidy});}
+          catch{}
+        }
+        exits.push({...row,...(exitDetails?{exitDetails}:{}),clientIds:group.map(m=>id(m.clientId)).sort((a,b)=>a-b),enrollmentIds:group.map(m=>id(m.enrollmentId)).sort((a,b)=>a-b)});
+      }
+      exits.sort((a,b)=>a.clientId-b.clientId);
+      const reviews=allReviews.filter(r=>r.enrollmentId===target.enrollmentId).map(row=>{
+        const clients=row.subgroupId===null?[target.clientId]:(reviewClientsBySubgroup.get(row.subgroupId)??[]);
+        return {reviewId:row.reviewId,type:row.type,reviewDate:row.reviewDate,clientIds:[...clients].sort((a,b)=>a-b)};
+      });
+      reviews.sort((a,b)=>a.reviewId-b.reviewId);
+      const data={source:'gwt-rpc',tenant,sessionId,clientId:target.clientId,enrollmentId:target.enrollmentId,projectStartDate:entry.projectStartDate,providerId:entry.providerId,enrollmentType:entry.enrollmentType,groupId:entry.groupId,grouped:entry.groupId!==null,householdId:entry.householdId,householdClientIds:hhByClient.get(target.clientId),members,exits,reviews};
+      return {...data,revision:digest(models.get(target.enrollmentId)+JSON.stringify({...data,sessionId:undefined}))};
+    });
+  };
   const chooseMembers=async(desired,implicitClientId,dialogButton,householdId)=>{
     const surface=control(page,dialogButton).locator('xpath=ancestor::*[@role="dialog"][1]');
     if(await surface.count()!==1)throw Error('Active household dialog unavailable');
@@ -476,7 +580,7 @@ export function createPlaywrightGwtSession({page,tenant,moduleBaseUrl}) {
     try{await save.click();const result=await Promise.race([captured,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),15000);})]);if(!result)throw Error('Expected mutation was not captured');pending=digest(JSON.stringify({url:result.url,headers:result.headers,body:result.body}));return result;}
     finally{clearTimeout(timer);await page.unroute('**/service/**',handler);await ready();await closeDialogs();}
   };
-  return {connection:resolveUiConnection({tenant,moduleBaseUrl}),readEnrollment,readEnrollmentIdentity,listEnrollments,readPicklistOptions,readRaceEthnicity,prepare,async send(request){
+  return {connection:resolveUiConnection({tenant,moduleBaseUrl}),readEnrollment,readEnrollmentCohort,readEnrollmentIdentity,listEnrollments,readPicklistOptions,readRaceEthnicity,prepare,async send(request){
     checkGeneration();const fingerprint=digest(JSON.stringify(request));if(!pending||fingerprint!==pending)throw Error('Only the newly prepared request can be sent once');pending=undefined;return post(request);
   }};
 }

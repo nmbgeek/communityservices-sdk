@@ -19,8 +19,8 @@ export interface ServiceUi {
  inspect(context:ServiceUiContext):Promise<ServiceUiSnapshot>;
  matches(snapshot:ServiceUiSnapshot,expected:ServiceUiDetails):boolean;
  complete(context:ServiceUiContext,expected:ServiceUiDetails,beforeSave:()=>Promise<void>):Promise<ServiceUiSnapshot>;
- /** Read-only context supplies the current UI query/policy. Overrides filter choices before creating a service. */
- listFundingSources(input:{context:ServiceUiContext;providerId?:number;serviceCodeId?:number}):Promise<FundingSourceOption[]>;
+ /** Read-only lookup of available funding sources. Accepts a service context or a direct providerId + serviceCode/serviceCodeId when a session wire is active. */
+ listFundingSources(input:{context:ServiceUiContext;providerId?:number;serviceCodeId?:number;serviceCode?:string}|{context?:ServiceUiContext;providerId:number;serviceCodeId:number}|{context?:ServiceUiContext;providerId:number;serviceCode:string}):Promise<FundingSourceOption[]>;
 }
 export interface ServiceRecordInput {
  /** Stable source row identifier, never a batch position or randomly regenerated retry key. */

@@ -51,6 +51,8 @@ export interface EnrollmentReader {
   /** Fresh identity only after a full read of the same enrollment. Leaves the editor open. */
   readEnrollmentIdentity?(target:{clientId:number;enrollmentId:number}):Promise<Pick<PlaywrightEnrollmentSnapshot,'tenant'|'clientId'|'enrollmentId'|'providerId'|'enrollmentType'>>;
   readEnrollment(target:{clientId:number;enrollmentId:number}):Promise<PlaywrightEnrollmentSnapshot>;
+  /** Batched authoritative read across multiple enrollment targets in one GWT-RPC pass. */
+  readEnrollmentCohort?(targets:readonly {clientId:number;enrollmentId:number}[]):Promise<PlaywrightEnrollmentSnapshot[]>;
   /** Built-in sessions supply this complete, counted list, including exited entries.
    * Legacy custom readers without it retain REST list behavior. */
   listEnrollments?(target:{clientId:number}):Promise<EnrollmentListSnapshot>;

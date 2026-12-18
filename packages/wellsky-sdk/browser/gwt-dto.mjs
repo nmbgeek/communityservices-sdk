@@ -258,3 +258,87 @@ export function buildCreateInterimUpdateRpc({moduleBaseUrl,wire,entryExitBody,in
   body:['7','0',String(table.length),...table,...data].join('|'),
  };
 }
+
+/** Build ClientService.updateEntryExit (standalone 1 member) or updateEntryExitWithHouseholdMembers(..., false)
+ * directly from a fresh getEntryExit response and live HUD-filtered exit picklist IDs. */
+export function buildSaveExitRpc({moduleBaseUrl,wire,entryExitBody,input,snapshot,destinationId,reasonLeavingId,rentalSubsidyTypeId=null}) {
+ if(!Number.isSafeInteger(destinationId)||destinationId<=0||!Number.isSafeInteger(reasonLeavingId)||reasonLeavingId<=0)unsupported('exit-picklist-ids');
+ if(rentalSubsidyTypeId!==null&&(!Number.isSafeInteger(rentalSubsidyTypeId)||rentalSubsidyTypeId<=0))unsupported('exit-subsidy-id');
+ const exitMs=Date.parse(input.exitDate);
+ if(!Number.isSafeInteger(exitMs))unsupported('invalid-exit-date');
+ const parsed=parseRawEntryExit(entryExitBody);
+ const {items,anchor}=analyzeEntryExit(parsed,{enrollmentId:input.enrollmentId,projectStartDate:snapshot.projectStartDate});
+ const entryDateIdx=anchor.hhItemIndex-7;
+ const destIdIdx=entryDateIdx-1;
+ const exitDateIdx=entryDateIdx+3;
+ const destOtherIdx=entryDateIdx+8;
+ const providerIdx=entryDateIdx+9;
+ // Locate typeEntryExit (SpPicklistValue/12449620) after SpProvider, verifying the exact 9-slot tail before it:
+ // -9 reasonLeavingOther, -8 null, -7 reasonLeavingId, -6 null, -5 rentalSubsidyTypeId, -4..-1 nulls, 0 SpPicklistValue
+ const typeIdx=items.findIndex((x,i)=>i>providerIdx&&x.kind==='object'&&x.type===SP_PICKLIST_VALUE_TYPE);
+ if(typeIdx<providerIdx+12)unsupported('exit-type-anchor');
+ const reasonOtherIdx=typeIdx-9,reasonIdIdx=typeIdx-7,subsidyIdIdx=typeIdx-5;
+ for(const idx of [destIdIdx,exitDateIdx,destOtherIdx,reasonOtherIdx,typeIdx-8,reasonIdIdx,typeIdx-6,subsidyIdIdx,typeIdx-4,typeIdx-3,typeIdx-2,typeIdx-1]){
+  if(items[idx]?.kind!=='null')unsupported('exit-slot-not-null:'+idx);
+ }
+ // Compute exact oldObjId -> newObjId remapping so boxed insertions shift any later backrefs accurately.
+ const destOtherText=input.destinationDetails?.kind==='other'?input.destinationDetails.explanation:'';
+ const reasonOtherText=input.reasonForLeavingOther??'';
+ if(/[|\\\x00-\x1f]/.test(destOtherText)||/[|\\\x00-\x1f]/.test(reasonOtherText))unsupported('exit-other-escape');
+
+ const others=input.clientIds.filter(cid=>cid!==input.clientId);
+ const standalone=others.length===0&&snapshot.members.length===1&&snapshot.members[0].clientId===input.clientId&&snapshot.members[0].enrollmentId===input.enrollmentId;
+ const prefix=standalone
+  ? [moduleBaseUrl,wire.policy,RPC_INTERFACE,'updateEntryExit',SP_ENTRY_EXIT_TYPE]
+  : [moduleBaseUrl,wire.policy,RPC_INTERFACE,'updateEntryExitWithHouseholdMembers',SP_ENTRY_EXIT_TYPE,ARRAY_LIST_TYPE,'Z'];
+ const {table,intern}=createStringTable(prefix);
+ for(const s of parsed.strings)intern(s);
+ const intIdx=String(intern(INTEGER_TYPE));
+ const dateIdx=String(intern(DATE_TYPE));
+ const destOtherStrIdx=String(intern(destOtherText));
+ const reasonOtherStrIdx=String(intern(reasonOtherText));
+
+ const replacements=new Map([
+  [destIdIdx,[intIdx,String(destinationId)]],
+  [exitDateIdx,[dateIdx,encodeGwtLong(exitMs)]],
+  [destOtherIdx,[destOtherStrIdx]],
+  [reasonOtherIdx,[reasonOtherStrIdx]],
+  [reasonIdIdx,[intIdx,String(reasonLeavingId)]],
+ ]);
+ if(rentalSubsidyTypeId!==null)replacements.set(subsidyIdIdx,[intIdx,String(rentalSubsidyTypeId)]);
+
+ const objMap=new Map();
+ let newObj=0;
+ for(let i=0;i<items.length;i++){
+  if(replacements.has(i)){
+   if(replacements.get(i).length===2)newObj++;
+   if(items[i].objId)objMap.set(items[i].objId,newObj);
+  }else if(items[i].objId){
+   newObj++;
+   objMap.set(items[i].objId,newObj);
+  }
+ }
+
+ const eeTokens=[];
+ for(let i=0;i<items.length;i++){
+  if(replacements.has(i)){eeTokens.push(...replacements.get(i));continue;}
+  const item=items[i];
+  if(item.kind==='boxed')eeTokens.push(String(intern(item.type)),item.type===DATE_TYPE?item.payload.long:String(item.payload));
+  else if(item.kind==='object')eeTokens.push(String(intern(item.type)));
+  else if(item.kind==='string')eeTokens.push(String(intern(item.value)));
+  else if(item.kind==='backref'){
+   const mapped=objMap.get(-item.ref);
+   if(!mapped)unsupported('exit-unmapped-backref');
+   eeTokens.push(String(-mapped));
+  }
+  else eeTokens.push('0');
+ }
+ const data=standalone
+  ? ['1','2','3','4','1','5',...eeTokens,'']
+  : ['1','2','3','4','3','5','6','7',...eeTokens,String(intern(ARRAY_LIST_TYPE)),String(others.length),...others.flatMap(cid=>[intIdx,String(cid)]),'0',''];
+ return {
+  url:moduleBaseUrl+'service/ClientService',
+  headers:wire.headers,
+  body:['7','0',String(table.length),...table,...data].join('|'),
+ };
+}

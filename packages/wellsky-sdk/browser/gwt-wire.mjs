@@ -198,6 +198,90 @@ export async function readClientRecordHql(page,moduleBaseUrl,wire,clientId) {
  };
 }
 
+/** Build a PicklistService.getPicklistData(String[] codes, int maxItems) GWT-RPC request. */
+export function buildPicklistDataRequest(moduleBaseUrl,wire,codes,maxItems=500) {
+ if(!wire||!Array.isArray(codes)||!codes.length||codes.some(c=>typeof c!=='string'||!/^[A-Z0-9_]+$/.test(c)))throw Error('Invalid picklist data request');
+ const strings=[moduleBaseUrl,wire.policy,RPC_INTERFACE,'getPicklistData','[Ljava.lang.String;/2600011424','I',...codes];
+ const idxs=codes.map((_,i)=>i+7);
+ const body=['7','0',strings.length,...strings,1,2,3,4,2,5,6,5,codes.length,...idxs,maxItems,''].join('|');
+ return {url:moduleBaseUrl+'service/PicklistService',headers:wire.headers,body};
+}
+
+/** Decode PicklistService.getPicklistData response into Map<picklistCode, Array<{id,code,name,active,isHeader,displayOrder}>>. */
+export function decodeGwtPicklistData(body) {
+ const {values,strings}=parseGwtResponse(body);
+ const refs=[];
+ const pop=()=>{if(!values.length)throw Error('Truncated PicklistData response');return values.pop();};
+ const str=idx=>{
+  if(idx===0)return null;
+  if(!Number.isSafeInteger(idx)||idx<1||idx>strings.length)throw Error('Invalid PicklistData string index');
+  return strings[idx-1];
+ };
+ const readObj=()=>{
+  const tag=pop();
+  if(tag===0)return null;
+  if(tag<0){if(-tag>refs.length)throw Error('Invalid PicklistData reference');return refs[-tag-1];}
+  const type=strings[tag-1],slot=refs.length;
+  refs.push(null);
+  let val;
+  if(type==='[Lcom.bowmansystems.sp5.core.client.dto.PicklistData;/181020494'||type==='java.util.ArrayList/4159755760'){
+   const len=pop();if(!Number.isSafeInteger(len)||len<0||len>10000)throw Error('Invalid PicklistData list size');
+   val=[];refs[slot]=val;
+   for(let i=0;i<len;i++)val.push(readObj());
+  }else if(type==='com.bowmansystems.sp5.core.client.dto.PicklistData/3492091038'){
+   val={};refs[slot]=val;
+   val.values=readObj();
+   val.picklist=readObj();
+  }else if(type==='java.lang.Boolean/476441737'){
+   const n=pop();if(n!==0&&n!==1)throw Error('Invalid PicklistData boolean');val=Boolean(n);
+  }else if(type==='java.lang.Integer/3438268394'){
+   val=pop();if(!Number.isSafeInteger(val))throw Error('Invalid PicklistData integer');
+  }else if(type==='java.util.Date/3385151746'){
+   val=pop();
+  }else if(type==='com.bowmansystems.sp5.model.client.SpPicklistValue/12449620'){
+   val={};refs[slot]=val;
+   for(let f=1;f<=28;f++){
+    if(f===1)val.active=readObj();
+    else if(f===5)val.code=str(pop());
+    else if(f===8)val.displayOrder=readObj();
+    else if(f===9)val.isHeader=Boolean(readObj());
+    else if(f===14)val.name=str(pop());
+    else if(f===18)val.id=readObj();
+    else readObj();
+   }
+  }else if(type==='com.bowmansystems.sp5.model.client.SpPicklist/1400690460'){
+   val={};refs[slot]=val;
+   for(let f=1;f<=24;f++){
+    if(f===2)val.code=str(pop());
+    else if(f===5||f===9)str(pop());
+    else if(f===13)val.id=readObj();
+    else readObj();
+   }
+  }else{
+   throw Error(`Unsupported PicklistData type: ${type}`);
+  }
+  refs[slot]=val;
+  return val;
+ };
+ const list=readObj();
+ if(values.length||!Array.isArray(list))throw Error('Incomplete PicklistData response');
+ const map=new Map();
+ for(const item of list){
+  const code=item?.picklist?.code;
+  if(typeof code!=='string'||!code||!Array.isArray(item.values))throw Error('Invalid PicklistData entry');
+  map.set(code,item.values.map(v=>({
+   id:v.id,code:v.code??null,name:v.name??'',active:v.active===true,isHeader:v.isHeader===true,displayOrder:v.displayOrder??null,
+  })));
+ }
+ return map;
+}
+
+export async function readPicklistData(page,moduleBaseUrl,wire,codes,maxItems=500) {
+ const res=await postGwtRpc(page,buildPicklistDataRequest(moduleBaseUrl,wire,codes,maxItems));
+ if(res.status!==200||!res.body.startsWith('//OK['))throw Error('PicklistData read failed');
+ return decodeGwtPicklistData(res.body);
+}
+
 /** Navigate a real WellSky session page to a client's Entry / Exit tab without opening any Entry dialog. */
 export async function openClientEntryExitTab(page,moduleBaseUrl,clientId) {
  const ready=()=>page.waitForFunction(()=>!document.body.innerText.includes('Processing...')&&!document.body.innerText.includes('Loading...'),null,{timeout:30000});

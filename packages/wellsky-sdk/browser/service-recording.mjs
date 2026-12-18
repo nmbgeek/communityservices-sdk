@@ -56,6 +56,22 @@ async function serviceList(api,clientId,allowInitial404) {
   throw Error('Service list exceeds 100 pages');
 }
 
+async function findMarkerMatches(api,clientId,providerId,serviceCode,marker,allowInitial404) {
+  const candidates=(await serviceList(api,clientId,allowInitial404)).filter(item=>item.serviceProvider===providerId&&item.serviceCode===serviceCode);
+  const details=new Array(candidates.length);
+  let next=0;
+  const worker=async()=>{
+    while(next<candidates.length){
+      const index=next++,item=candidates[index];
+      const detail=one(await api.services.getComplete({path:{serviceId:item.serviceId}}));
+      if(detail.serviceId!==item.serviceId)throw Error('Service readback identity mismatch');
+      details[index]=detail;
+    }
+  };
+  await Promise.all(Array.from({length:Math.min(4,candidates.length)},worker));
+  return details.filter(detail=>detail.serviceNote?.split('\n').includes(marker));
+}
+
 /** Tenant-configured orchestration. REST creates once, UI fills contract gaps, both read back.
  * Keep the same durable store and stable row keys across restarts and reordered batches.
  * An uncertain write is reconciled, never automatically repeated. */
@@ -76,14 +92,8 @@ export function createServiceRecorder({api,ui,store}) {
       failedStage='session-preflight';await ui.assertReady();failedStage='rest-read';
       if(entry?.serviceId){service=one(await api.services.getComplete({path:{serviceId:entry.serviceId}}));}
       else {
-        const matches=[];
         // Paginate fully before deciding that an earlier create is absent.
-        for(const item of await serviceList(api,body.clientId,!entry)){
-          if(item.serviceProvider!==body.serviceProvider||item.serviceCode!==body.serviceCode)continue;
-          const detail=one(await api.services.getComplete({path:{serviceId:item.serviceId}}));
-          if(detail.serviceId!==item.serviceId)throw Error('Service readback identity mismatch');
-          if(detail.serviceNote?.split('\n').includes(marker))matches.push(detail);
-        }
+        let matches=await findMarkerMatches(api,body.clientId,body.serviceProvider,body.serviceCode,marker,!entry);
         if(matches.length>1)throw Error('Duplicate service markers require review');
         service=matches[0];
         if(!service){
@@ -93,13 +103,9 @@ export function createServiceRecorder({api,ui,store}) {
           try{service=one(await api.services.create({body}));}catch(error){createError=error;}
           failedStage='rest-reconcile';
           if(!service){
-            try{for(const item of await serviceList(api,body.clientId,false)){
-              if(item.serviceProvider!==body.serviceProvider||item.serviceCode!==body.serviceCode)continue;
-              const detail=one(await api.services.getComplete({path:{serviceId:item.serviceId}}));
-              if(detail.serviceId!==item.serviceId)throw Error('Service readback identity mismatch');
-              if(detail.serviceNote?.split('\n').includes(marker))matches.push(detail);
-            }
-            if(matches.length!==1)throw Error('REST create outcome uncertain; journal blocks repetition');
+            try{
+              matches=await findMarkerMatches(api,body.clientId,body.serviceProvider,body.serviceCode,marker,false);
+              if(matches.length!==1)throw Error('REST create outcome uncertain; journal blocks repetition');
             }catch(error){if(createError&&error!==createError&&!error.cause)error.cause=createError;throw error;}
             service=matches[0];
           }
@@ -120,9 +126,13 @@ export function createServiceRecorder({api,ui,store}) {
         failedStage='ui-complete';snapshot=await ui.complete(context,expected,()=>persist('ui-attempted'));
       }
       failedStage='verification';if(!ui.matches(snapshot,expected))throw Error('UI details did not verify; journal blocks repetition');
-      service=one(await api.services.getComplete({path:{serviceId:service.serviceId}}));verifyService(service,body);
+      const [serviceResponse,needResponse]=await Promise.all([
+        api.services.getComplete({path:{serviceId:service.serviceId}}),
+        api.needs.getComplete({path:{needId:service.needId}}),
+      ]);
+      service=one(serviceResponse);verifyService(service,body);
       if(service.serviceId!==entry.serviceId||service.needId!==entry.needId)throw Error('Saved service or need identity changed');
-      const need=one(await api.needs.getComplete({path:{needId:service.needId}}));
+      const need=one(needResponse);
       if(need.needId!==entry.needId||need.isActive===false||need.clientId!==body.clientId||need.needProvider!==body.serviceProvider||need.statusInformation?.needStatus!=='Closed'||need.statusInformation?.needOutcome!=='Fully Met')throw Error('Associated need did not verify identity, active state and Closed / Fully Met');
       failedStage='journal-verify';await persist('verified');
       return {key:input.key,outcome:wasVerified?'already-present':'verified',serviceId:service.serviceId,needId:service.needId,ui:snapshot};
