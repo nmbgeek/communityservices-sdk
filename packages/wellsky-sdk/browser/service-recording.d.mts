@@ -2,13 +2,16 @@ import type {Page} from 'playwright-core';
 import type {WellSkyClient,ServiceAddViewModel} from '../dist/esm/index.js';
 import type {UiMutationStore} from './index.mjs';
 import type {SsvfInformation} from './ssvf-rules.mjs';
+import type {PathInformation} from './path-rules.mjs';
 export interface ServiceUiContext {clientId:number;serviceId:number;providerId:number;serviceNote?:string;}
 export interface FundingSourceOption {fundId:number;fundCycleId:number;name:string;description:string|null;remainingBalance:number|null;submissionDeadline:string|null;}
 export interface FundingAllocation {fundId:number;fundCycleId:number;name:string;amount:number;}
-export interface ServiceUiDetails {financialAssistancePeriod?:{start:string;end:string}|null;fundingSources:FundingAllocation[];ssvfInformation?:SsvfInformation;}
+export interface ServiceUiDetails {financialAssistancePeriod?:{start:string;end:string}|null;fundingSources:FundingAllocation[];ssvfInformation?:SsvfInformation;pathInformation?:PathInformation;}
 export interface ServiceUiSnapshot {
  /** Visible SSVF controls, verified separately from REST readback. */
  ssvfInformation?:Record<string,string|number>;
+ /** Visible PATH controls, verified separately from REST readback. */
+ pathInformation?:Record<string,string>;
  needStatus:string|null;needOutcome:string|null;serviceStart:string|null;serviceEnd:string|null;
  financialAssistancePeriod:{start:string|null;end:string|null};timezone:string;
  fundingSources:(FundingAllocation&{allocationId:number})[];
@@ -28,6 +31,7 @@ export interface ServiceRecordInput {
  body:Omit<Pick<ServiceAddViewModel,'clientId'|'serviceProvider'|'serviceCode'|'serviceStartDate'|'serviceEndDate'|'serviceNote'|'serviceCosts'>,'serviceEndDate'>&{
   serviceEndDate:string;needStatus?:'Closed';
   ssvfInformation?:SsvfInformation;
+  pathInformation?:PathInformation;
  };
  /** Required when ssvfFinancialAssistanceType is supplied; rejected otherwise. */
  financialAssistancePeriod?:{start:string;end:string};

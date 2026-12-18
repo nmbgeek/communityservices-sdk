@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.23.0 - 2026-12-18
+
+- Execute `createClientProfileUi().updateSex` directly via fresh-DTO `ClientService.getClient` + `ClientService.updateClient` GWT-RPC (with cross-object backreference inlining and fail-closed UI fallback for unsafe name/alias characters or validation alerts).
+- Execute `createProgramDiscovery().getProviderAssessments` nav-free via batched `DaAssessmentProvider` HQL and `ProviderPreferenceService.getProviderPreferencesByNames` (returning all 38 display settings with fail-closed UI fallback).
+- Reuse fresh household cohort snapshots in `createHouseholdExitUi().saveExit` and `createEnrollmentWorkflow` member passes, parallelize household exit assessment writes with bounded concurrency, and deduplicate locked preflight active-client and DOB validation/carry-forward reads within a household run.
+- Add static HUD 4.14 PATH service rules (`getPathServiceRules`), PATH (`body.pathInformation`) and Standard non-grant service support in `createServiceRecorder` and `createServiceUi` (including nav-free GWT decoding and single-pass `inspect` -> `complete` reuse).
+- Execute `createExitDeletionUi().confirmDelete` directly via `ClientService.deleteExitData` when a session wire is active, execute `createNeedUi().list` nav-free with parallel `SpNeed`/`SpNeedService` HQL reads, and add opt-in `transport: 'rpc'` to `createSessionMode` for pure GWT-RPC/HQL callers.
+
 ## 0.22.0 - 2026-12-18
 
 - Add `createSessionMode` and `SessionModeError` to `@choiceapps/communityservices-sdk/browser` for inspecting and switching WellSky **Shadow Mode** (`shadowUser`, `clearShadowMode`) and **Enter Data As / EDA** (`enterDataAs`, `clearEnterDataAs`), plus scoped automatic restoration via `withContext({ shadow?, enterDataAs? }, work)`.

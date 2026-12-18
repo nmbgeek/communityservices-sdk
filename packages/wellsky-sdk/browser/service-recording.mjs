@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {recoveryDiagnostics} from './recovery-diagnostics.mjs';
 import {toItems} from '../dist/esm/index.js';
 import {validateSsvfInformation} from './ssvf-rules.mjs';
+import {validatePathInformation} from './path-rules.mjs';
 
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const canonical=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
@@ -18,15 +19,17 @@ function prepare(input) {
   if(Object.keys(input).some(k=>!['key','body','financialAssistancePeriod','fundingSources'].includes(k)))throw Error('Unknown service row field');
   const body=structuredClone(input.body);
   if(!object(body)||!positive(body.clientId)||!positive(body.serviceProvider)||typeof body.serviceCode!=='string'||!body.serviceCode.trim()||!instant(body.serviceStartDate)||!instant(body.serviceEndDate)||timestamp(body.serviceEndDate)<timestamp(body.serviceStartDate))throw Error('Client, provider, code and ordered timezone-qualified service dates required');
-  for(const field of ['serviceCosts','ssvfInformation'])if(body[field]!==undefined&&!object(body[field]))throw Error('Service details must be objects');
+  for(const field of ['serviceCosts','ssvfInformation','pathInformation'])if(body[field]!==undefined&&!object(body[field]))throw Error('Service details must be objects');
+  if(body.ssvfInformation!==undefined&&body.pathInformation!==undefined)throw Error('Cannot combine SSVF and PATH service details on the same row');
   if(body.needStatus!==undefined&&body.needStatus!=='Closed')throw Error('Service recorder requires Closed needs');
-  if(Object.keys(body).some(k=>!['clientId','serviceProvider','serviceCode','serviceStartDate','serviceEndDate','serviceNote','needStatus','ssvfInformation','serviceCosts'].includes(k)))throw Error('Unsupported service recorder field');
+  if(Object.keys(body).some(k=>!['clientId','serviceProvider','serviceCode','serviceStartDate','serviceEndDate','serviceNote','needStatus','ssvfInformation','pathInformation','serviceCosts'].includes(k)))throw Error('Unsupported service recorder field');
   if(body.serviceNote!==undefined&&(typeof body.serviceNote!=='string'||body.serviceNote.length>10000||body.serviceNote.includes('[sdk-service:')))throw Error('Invalid service note');
   if(body.serviceCosts&&Object.entries(body.serviceCosts).some(([k,v])=>!['number_of_units','unit_type','total_cost_of_units'].includes(k)||(k==='unit_type'?typeof v!=='string':!money(v))))throw Error('Invalid service costs');
   const period=structuredClone(input.financialAssistancePeriod??null);
   if(period!==null&&!object(period))throw Error('Assistance period must be an object');
   if(period&&(!body.ssvfInformation||!instant(period.start)||!instant(period.end)||timestamp(period.end)<timestamp(period.start)||Object.keys(period).some(k=>!['start','end'].includes(k))))throw Error('Invalid SSVF assistance period');
   validateSsvfInformation(body.ssvfInformation,period);
+  validatePathInformation(body.pathInformation);
   const fundingSources=structuredClone(input.fundingSources??[]);
   if(!Array.isArray(fundingSources)||fundingSources.length>20||fundingSources.some(f=>!f||!positive(f.fundId)||!positive(f.fundCycleId)||typeof f.name!=='string'||!f.name.trim()||!money(f.amount)||f.amount===0||Object.keys(f).some(k=>!['fundId','fundCycleId','name','amount'].includes(k)))||new Set(fundingSources.map(f=>f.fundCycleId)).size!==fundingSources.length||new Set(fundingSources.map(f=>f.name)).size!==fundingSources.length)throw Error('Invalid or duplicate funding sources');
   body.needStatus='Closed';
@@ -39,7 +42,7 @@ function prepare(input) {
 function verifyService(service,body) {
   for(const field of ['clientId','serviceProvider','serviceCode','serviceNote'])if(service[field]!==body[field])throw Error('Stored service differs from requested row');
   for(const field of ['serviceStartDate','serviceEndDate'])if(timestamp(service[field])!==timestamp(body[field]))throw Error('Stored service date differs');
-  for(const field of ['ssvfInformation','serviceCosts'])for(const [key,value]of Object.entries(body[field]??{}))if(service[field]?.[key]!==value)throw Error('Stored service details differ');
+  for(const field of ['ssvfInformation','pathInformation','serviceCosts'])for(const [key,value]of Object.entries(body[field]??{}))if(service[field]?.[key]!==value)throw Error('Stored service details differ');
   if(!positive(service.needId)||!positive(service.serviceId)||service.isActive===false)throw Error('Service has no active associated need');
 }
 
@@ -118,7 +121,7 @@ export function createServiceRecorder({api,ui,store}) {
       // before UI work, then require that association on every later retry.
       if(entry.needId===undefined){entry.needId=service.needId;await persist(entry.stage);}
       const context={clientId:body.clientId,serviceId:service.serviceId,providerId:body.serviceProvider,serviceNote:body.serviceNote};
-      const expected={financialAssistancePeriod:period,fundingSources,ssvfInformation:body.ssvfInformation};
+      const expected={financialAssistancePeriod:period,fundingSources,ssvfInformation:body.ssvfInformation,...(body.pathInformation?{pathInformation:body.pathInformation}:{})};
       failedStage='ui-inspect';let snapshot=await ui.inspect(context);
       const wasVerified=entry.stage==='verified';
       if(!ui.matches(snapshot,expected)){

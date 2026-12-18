@@ -282,6 +282,78 @@ export async function readPicklistData(page,moduleBaseUrl,wire,codes,maxItems=50
  return decodeGwtPicklistData(res.body);
 }
 
+/** Build ProviderPreferenceService.getProviderPreferencesByNames(Integer providerId, ArrayList<String> names). */
+export function buildProviderPreferencesRequest(moduleBaseUrl,wire,providerId,names) {
+ if(!wire||!Number.isSafeInteger(providerId)||providerId<1||!Array.isArray(names)||!names.length||names.some(n=>typeof n!=='string'||!/^[a-z0-9_]+$/.test(n)))throw Error('Invalid provider preference request');
+ const strings=[moduleBaseUrl,wire.policy,RPC_INTERFACE,'getProviderPreferencesByNames','java.lang.Integer/3438268394','java.util.ArrayList/4159755760','java.lang.String/2004016611',...names];
+ const nameTokens=names.flatMap((_,i)=>[7,i+8]);
+ const body=['7','0',strings.length,...strings,1,2,3,4,2,5,6,5,providerId,6,names.length,...nameTokens,''].join('|');
+ return {url:moduleBaseUrl+'service/ProviderPreferenceService',headers:wire.headers,body};
+}
+
+/** Decode ProviderPreferenceService.getProviderPreferencesByNames response into Map<prefName, boolean>. */
+export function decodeProviderPreferences(body,expectedProviderId) {
+ const {values,strings}=parseGwtResponse(body);
+ const refs=[];
+ const pop=()=>{if(!values.length)throw Error('Truncated provider preference response');return values.pop();};
+ const str=idx=>{
+  if(idx===0)return null;
+  if(!Number.isSafeInteger(idx)||idx<1||idx>strings.length)throw Error('Invalid provider preference string index');
+  return strings[idx-1];
+ };
+ const readObj=()=>{
+  const tag=pop();
+  if(tag===0)return null;
+  if(tag<0){if(-tag>refs.length)throw Error('Invalid provider preference reference');return refs[-tag-1];}
+  const type=strings[tag-1],slot=refs.length;
+  refs.push(null);
+  let val;
+  if(type==='java.util.ArrayList/4159755760'){
+   const len=pop();if(!Number.isSafeInteger(len)||len<0||len>500)throw Error('Invalid provider preference list size');
+   val=[];refs[slot]=val;
+   for(let i=0;i<len;i++)val.push(readObj());
+  }else if(type==='java.lang.Boolean/476441737'){
+   const n=pop();if(n!==0&&n!==1)throw Error('Invalid provider preference boolean');val=Boolean(n);
+  }else if(type==='java.lang.Integer/3438268394'){
+   val=pop();if(!Number.isSafeInteger(val))throw Error('Invalid provider preference integer');
+  }else if(type==='java.util.Date/3385151746'){
+   val=pop();
+  }else if(type==='com.bowmansystems.sp5.model.client.SpPreference/1767455424'){
+   // SpPreference has 21 fields: 13=description (str), 14=name (str), 16=product (str), 19=type (str)
+   val={};refs[slot]=val;
+   for(let f=1;f<=21;f++){
+    if(f===13||f===16||f===19)str(pop());
+    else if(f===14)val.name=str(pop());
+    else readObj();
+   }
+  }else if(type==='com.bowmansystems.sp5.model.client.SpProviderPreference/3364765535'){
+   // SpProviderPreference has 18 fields: 1=null, 2=SpPreference, 3=prefId, 4=null, 5=null/int, 6=providerId, 7=id, 8..10=int, 11=boolValue, 12..18=other values
+   val={};refs[slot]=val;
+   for(let f=1;f<=18;f++){
+    if(f===2)val.preference=readObj();
+    else if(f===6)val.providerId=readObj();
+    else if(f===11)val.boolValue=readObj();
+    else readObj();
+   }
+  }else{
+   throw Error(`Unsupported provider preference type: ${type}`);
+  }
+  refs[slot]=val;
+  return val;
+ };
+ const list=readObj();
+ if(values.length||!Array.isArray(list))throw Error('Incomplete provider preference response');
+ const map=new Map();
+ for(const item of list){
+  const name=item?.preference?.name;
+  if(typeof name!=='string'||!name||item.providerId!==expectedProviderId||typeof item.boolValue!=='boolean'||map.has(name)){
+   throw Error('Invalid provider preference entry');
+  }
+  map.set(name,item.boolValue);
+ }
+ return map;
+}
+
 /** Navigate a real WellSky session page to a client's Entry / Exit tab without opening any Entry dialog. */
 export async function openClientEntryExitTab(page,moduleBaseUrl,clientId) {
  const ready=()=>page.waitForFunction(()=>!document.body.innerText.includes('Processing...')&&!document.body.innerText.includes('Loading...'),null,{timeout:30000});

@@ -20,6 +20,7 @@ export {createFileGwtMutationStore} from './file-store.mjs';
 export {createServiceUi} from './service-ui.mjs';
 export {createServiceRecorder} from './service-recording.mjs';
 export {getSsvfServiceRules} from './ssvf-rules.mjs';
+export {getPathServiceRules} from './path-rules.mjs';
 export {createProgramDiscovery} from './program-discovery.mjs';
 export {createEnrollmentWorkflow,EnrollmentWorkflowError,EnrollmentReadError} from './enrollment-workflow.mjs';
 export {entryExitTypes} from './entry-exit-types.mjs';

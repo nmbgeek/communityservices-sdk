@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import {
   attachSessionWire,
   buildPicklistDataRequest,
+  buildProviderPreferencesRequest,
   clearSessionWire,
   decodeGwtDate,
   decodeGwtHouseholdClientIds,
   decodeGwtPicklistData,
+  decodeProviderPreferences,
   getSessionWire,
   readClientRecordHql,
   setSessionWire,
@@ -15,6 +17,7 @@ import {
   buildAddHouseholdMembersRpc,
   buildCreateInterimUpdateRpc,
   buildSaveExitRpc,
+  buildUpdateClientSexRpc,
   decodeGwtLongToken,
   encodeGwtLong,
   GwtDtoUnsupportedError,
@@ -35,6 +38,10 @@ import {createHouseholdExitUi} from '../browser/household-exit.mjs';
 import {createHouseholdUi} from '../browser/households-ui.mjs';
 import {createServiceUi} from '../browser/service-ui.mjs';
 import {createEnrollmentWorkflow} from '../browser/enrollment-workflow.mjs';
+import {createProgramDiscovery} from '../browser/program-discovery.mjs';
+import {createExitDeletionUi} from '../browser/exit-deletion.mjs';
+import {createNeedUi} from '../browser/need-ui.mjs';
+import {createSessionMode, getPathServiceRules} from '../browser/index.mjs';
 import {createInMemoryGwtMutationStore, GwtEnrollmentHelpers} from '../dist/esm/index.js';
 
 const BASE = 'https://wscs.wellsky.com/tenant-a/com.bowmansystems.sp5.core.ServicePoint/';
@@ -999,4 +1006,282 @@ test('gwt-service and wired serviceUi support context-free listFundingSources, n
   assert.equal(done.needOutcome, 'Fully Met');
   assert.equal(done.fundingSources[0].allocationId, 9);
   assert.equal(gotoCalls, 0);
+
+  // Single-pass inspect -> complete reuses the fresh inspectFast result instead of doubling getService calls.
+  let getServiceCount = 0;
+  saved = false;
+  const page2 = {
+    ...page,
+    evaluate: async (fn, arg) => {
+      if (arg === undefined) return 'UTC';
+      const reqs = arg?.requests ?? [arg];
+      for (const r of reqs) if (r.url?.endsWith('service/ServiceTransactionService') && r.body?.includes('|getService|')) getServiceCount++;
+      return arg?.requests ? arg.requests.map(handleRpc) : handleRpc(arg);
+    },
+  };
+  setSessionWire(page2, BASE, WIRE);
+  const svcUi2 = createServiceUi({page: page2});
+  const ctx2 = {clientId: 986, serviceId: 403, providerId: 13705, serviceNote: 'Synthetic note'};
+  await svcUi2.inspect(ctx2);
+  assert.equal(getServiceCount, 1);
+  await svcUi2.complete(
+    ctx2,
+    {financialAssistancePeriod: {start: '2026-12-01T17:00:00Z', end: '2026-12-31T17:00:00Z'}, fundingSources: [{fundId: 12, fundCycleId: 12, name: 'VA', amount: 100}], ssvfInformation: {typeOfSsvfService: 'Shallow Subsidy', ssvfFinancialAssistanceType: 'Shallow subsidy financial assistance', ssvfFinancialAssistanceAmount: 100}},
+    async () => {},
+  );
+  // 1 during inspect + 0 redundant pre-save read + 1 post-save readback = 2 total!
+  assert.equal(getServiceCount, 2);
+});
+
+test('Tier 4A: buildUpdateClientSexRpc and wired profileUi.updateSex execute nav-free with cross-object backref inlining', async () => {
+  // Build a realistic SpClient/2969274061 response where veteranStatus references boxed Integer(2) defined inside sex.
+  const makeClientBody = ({sexName = 'Female', sexCode = 'HUD_SEX_FEMALE', sexId = 30051, alias = ''} = {}) => {
+    const strings = [
+      'com.bowmansystems.sp5.model.client.SpClient/2969274061',
+      'java.lang.Boolean/476441737',
+      '',
+      'java.lang.Integer/3438268394',
+      'java.util.Date/3385151746',
+      'SyntheticFirst',
+      'SyntheticLast',
+      'com.bowmansystems.sp5.model.client.SpProvider/4292377036',
+      'com.bowmansystems.sp5.model.client.SpPicklistValue/12449620',
+      sexCode,
+      sexName,
+      'ENHANCEDYESNO_NO',
+      'No (HUD)',
+      ...(alias ? [alias] : []),
+    ];
+    const aliasIdx = alias ? 14 : 3;
+    const fwd = [
+      1, 2, 1, 3, 2, 0, 4, 995, 5, "'aKGpFMx'", 5, "'aKGpJW8'", 6, 7, 3,
+      // obj #1 SpClient, #2 Bool(1), #3 Bool(0), #4 Int(995), #5 Date, #6 Date
+      0, // nameDataQualityValue = null
+      8, ...Array(136).fill(0), // SpProvider (137 items total: type + 136 fields), obj #7
+      4, 3, // +137 providerId (obj #8)
+      0,    // +138 null
+      -8,   // +139 providerUpdatingId
+      aliasIdx, // +140 searchAlias
+      // +141 sex SpPicklistValue (29 items: type + 28 fields)
+      9, -2, -3, 0, 0, 10, 5, "'ZmdvVI7'", 5, "'ZmdvVI7'", 4, 2, // obj #9 SpPicklistValue, #10 Date, #11 Date, #12 Int(2)!
+      -3, -3, -2, 0, -3, 11, 0, 0, 4, 1184, 4, sexId, 0, 0, 0, 0, -12, -2, 0, 0, 0, 0, // obj #13 Int(1184), #14 Int(sexId)
+      4, sexId, // sexId slot (obj #15)
+      3, 3, 3,  // socSecNo, socSecNoSearch, soundex
+      0, 0,     // ssnDataQualityValue, ssnDataQualityValueId
+      3,        // suffix
+      3, -3, 0, 4, 5376, 0, 4, 5376,
+      // veteranStatus SpPicklistValue referencing -12 (Int(2) defined inside sex!)
+      9, -2, -2, 0, 0, 12, 5, "'SHK7tBl'", 5, "'SHK7tBl'", -12, -3, -3, -2, 0, -3, 13, 0, 0, 4, 289, 4, 2302, 0, 0, 0, 0, -12, -2, 0, 0, 0, 0,
+      4, 2302,
+    ];
+    return `//OK[${[...fwd].reverse().join(',')},${JSON.stringify(strings)},0,7]`;
+  };
+  const plResp = makePicklistDataResponse([
+    {code: 'NAMEDATAQUALITY', values: [{id: 1, code: 'NDQ_FULL', name: 'Full Name Reported'}]},
+    {code: 'SSNDATAQUALITY', values: [{id: 2, code: 'SDQ_FULL', name: 'Full SSN Reported (HUD)'}]},
+    {code: 'ENHANCEDYESNO', values: [{id: 2302, code: 'ENHANCEDYESNO_NO', name: 'No (HUD)'}]},
+    {code: 'HUD_SEX', values: [{id: 30050, code: 'HUD_SEX_MALE', name: 'Male'}, {id: 30051, code: 'HUD_SEX_FEMALE', name: 'Female'}]},
+  ]);
+  const rpc = buildUpdateClientSexRpc({
+    moduleBaseUrl: BASE,
+    wire: WIRE,
+    clientBody: makeClientBody(),
+    picklistBody: plResp,
+    clientId: 995,
+    sex: 'Male',
+    expected: {firstName: 'SyntheticFirst', middleName: '', lastName: 'SyntheticLast', suffix: '', search_alias: '', socSecNo: ''},
+  });
+  assert.ok(rpc.url.endsWith('service/ClientService'));
+  assert.ok(rpc.body.includes('|updateClient|'));
+  assert.ok(rpc.body.includes('|HUD_SEX_MALE|'));
+  assert.ok(rpc.body.includes('|30050|'));
+
+  // Wired profileUi.updateSex saves nav-free via ClientService.updateClient!
+  let currentSex = 'Female', gotoCalls = 0, beforeCalls = 0, updateCalls = 0;
+  const handle = ({url, body}) => {
+    if (url.endsWith('service/MetaQueryService')) {
+      return {status: 200, body: mappedOk([{clientId: 995, active: true, firstName: 'SyntheticFirst', middleName: '', lastName: 'SyntheticLast', suffix: '', search_alias: '', socSecNo: '', nameDataQuality: '', ssnDataQuality: '', veteranStatus: 'No (HUD)', sex: currentSex}])};
+    }
+    if (url.endsWith('service/PicklistService')) return {status: 200, body: plResp};
+    if (url.endsWith('service/ClientService') && body.includes('|getClient|')) return {status: 200, body: makeClientBody()};
+    if (url.endsWith('service/ClientService') && body.includes('|updateClient|')) {
+      updateCalls++;
+      currentSex = 'Male';
+      return {status: 200, body: '//OK[0,[],0,7]'};
+    }
+    throw new Error('Unexpected RPC: ' + url + ' :: ' + body);
+  };
+  const page = {
+    url: () => BASE + 'index.html#mainPage',
+    goto: async () => { gotoCalls++; },
+    waitForFunction: async () => {},
+    locator: () => ({count: async () => 0}),
+    evaluate: async (fn, arg) => arg?.requests ? arg.requests.map(handle) : handle(arg),
+  };
+  setSessionWire(page, BASE, WIRE);
+  const ui = createClientProfileUi({page});
+  const res = await ui.updateSex({
+    clientId: 995,
+    sex: 'Male',
+    expected: {firstName: 'SyntheticFirst', middleName: '', lastName: 'SyntheticLast', suffix: '', search_alias: '', socSecNo: '', nameDataQuality: '', ssnDataQuality: '', veteranStatus: 'No (HUD)', sex: 'Female'},
+    beforeSave: async () => { beforeCalls++; },
+  });
+  assert.equal(res.values.sex, 'Male');
+  assert.equal(beforeCalls, 1);
+  assert.equal(updateCalls, 1);
+  assert.equal(gotoCalls, 0);
+});
+
+test('Tier 4B: buildProviderPreferencesRequest, decodeProviderPreferences, and wired programDiscovery run nav-free', async () => {
+  const prefNames = [
+    'ee_allow_multiple_entry', 'ee_allow_multiple_interim', 'ee_allow_multiple_exit', 'ee_allow_multiple_followup',
+    'ee_allow_multiple_hud_entry', 'ee_allow_multiple_hud_interim', 'ee_allow_multiple_hud_exit', 'ee_allow_multiple_hud_followup',
+    'ee_allow_multiple_hprp_entry', 'ee_allow_multiple_hprp_interim', 'ee_allow_multiple_hprp_exit', 'ee_allow_multiple_hprp_followup',
+    'ee_allow_multiple_path_entry', 'ee_allow_multiple_path_interim', 'ee_allow_multiple_path_exit', 'ee_allow_multiple_path_followup',
+    'ee_allow_multiple_rhy_entry', 'ee_allow_multiple_rhy_interim', 'ee_allow_multiple_rhy_exit', 'ee_allow_multiple_rhy_followup',
+    'ee_allow_multiple_va_entry', 'ee_allow_multiple_va_interim', 'ee_allow_multiple_va_exit', 'ee_allow_multiple_va_followup',
+    'ee_allow_multiple_basic_entry', 'ee_allow_multiple_basic_interim', 'ee_allow_multiple_basic_exit', 'ee_allow_multiple_basic_followup',
+  ];
+  const req = buildProviderPreferencesRequest(BASE, WIRE, 14259, prefNames);
+  assert.ok(req.url.endsWith('service/ProviderPreferenceService'));
+  assert.ok(req.body.includes('|getProviderPreferencesByNames|'));
+
+  const makePrefsResp = (providerId, trueSet) => {
+    const strs = [
+      'java.util.ArrayList/4159755760',
+      'com.bowmansystems.sp5.model.client.SpProviderPreference/3364765535',
+      'com.bowmansystems.sp5.model.client.SpPreference/1767455424',
+      'java.lang.Boolean/476441737',
+      'java.lang.Integer/3438268394',
+      'ClientPoint', 'bool',
+      ...prefNames,
+    ];
+    const fwd = [1, prefNames.length];
+    prefNames.forEach((name, idx) => {
+      const nameIdx = 8 + idx;
+      const val = trueSet.has(name) ? 1 : 0;
+      fwd.push(
+        2, 0, // SpProviderPreference, f1=null
+        // f2=SpPreference (21 fields: 13=desc, 14=name, 16=product, 19=type)
+        3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nameIdx, nameIdx, 0, 6, 0, 0, 7, 0, 0,
+        // f3..f18 of SpProviderPreference (f6=providerId, f11=boolValue)
+        0, 0, 0, 5, providerId, 0, 0, 0, 0, 4, val, 0, 0, 0, 0, 0, 0, 0,
+      );
+    });
+    return `//OK[${fwd.reverse().join(',')},${JSON.stringify(strs)},0,7]`;
+  };
+
+  const prefsBody = makePrefsResp(14259, new Set(['ee_allow_multiple_entry', 'ee_allow_multiple_interim']));
+  const decodedPrefs = decodeProviderPreferences(prefsBody, 14259);
+  assert.equal(decodedPrefs.size, 28);
+  assert.equal(decodedPrefs.get('ee_allow_multiple_entry'), true);
+  assert.equal(decodedPrefs.get('ee_allow_multiple_exit'), false);
+
+  let gotoCalls = 0;
+  const handle = ({url, body}) => {
+    if (url.endsWith('service/ProviderPreferenceService')) return {status: 200, body: prefsBody};
+    if (url.endsWith('service/MetaQueryService') && body.includes('FROM DaAssessmentProvider')) {
+      return {status: 200, body: mappedOk([
+        {assessmentId: 1363, name: 'CE Entry 2026', code: 'CE_ENTRY_2026', visible: true, showEntry: true},
+        {assessmentId: 1064, name: 'CE Update 2024', code: 'CE_UPDATE_2024', visible: false, showInterim: true, showExit: true},
+      ])};
+    }
+    throw new Error('Unexpected RPC: ' + url);
+  };
+  const page = {
+    url: () => BASE + 'index.html#mainPage',
+    goto: async () => { gotoCalls++; },
+    waitForFunction: async () => {},
+    locator: () => ({count: async () => 0}),
+    evaluate: async (fn, arg) => arg?.requests ? arg.requests.map(handle) : handle(arg),
+  };
+  setSessionWire(page, BASE, WIRE);
+  const discovery = createProgramDiscovery({page});
+  const result = await discovery.getProviderAssessments({providerId: 14259});
+  assert.equal(gotoCalls, 0);
+  assert.equal(result.defaults.length, 38);
+  const entry = result.defaults.find(d => d.location === 'showEntry');
+  const exit = result.defaults.find(d => d.location === 'showExit');
+  assert.equal(entry.resolution, 'resolved');
+  assert.equal(entry.allowMultiple, true);
+  assert.equal(entry.assessment.code, 'CE_ENTRY_2026');
+  assert.equal(exit.resolution, 'resolved');
+  assert.equal(exit.allowMultiple, false);
+  assert.equal(exit.assessment.code, 'CE_UPDATE_2024');
+});
+
+test('Tier 5 & 6: static PATH rules, wired exit-deletion deleteExitData, nav-free needUi.list, and RPC session mode', async () => {
+  const pathRules = getPathServiceRules();
+  assert.equal(pathRules.serviceTypes.length, 13);
+  assert.ok(pathRules.serviceTypes.includes('Re-engagement'));
+  assert.ok(pathRules.serviceTypes.includes('One-time for eviction prevention'));
+  assert.throws(() => getPathServiceRules({typeOfPathFundedService: 'Unknown'}), /Unknown Type of PATH/);
+
+  // Wired exit-deletion posts ClientService.deleteExitData(enrollmentId) nav-free!
+  const calls = [];
+  let beforeConfirmCalls = 0;
+  const page = {
+    url: () => BASE + 'index.html#mainPage',
+    setDefaultTimeout: () => {},
+    goto: async () => { throw new Error('unexpected navigation'); },
+    waitForFunction: async () => {},
+    locator: () => ({count: async () => 0, isVisible: async () => false, locator: () => ({count: async () => 0})}),
+    getByRole: () => ({isVisible: async () => false}),
+    evaluate: async (fn, arg) => {
+      if (arg && typeof arg === 'object' && typeof arg.url === 'string') {
+        calls.push(arg);
+        if (arg.url.endsWith('service/ClientService') && arg.body.includes('|deleteExitData|')) {
+          return {status: 200, body: '//OK[0,1,["com.bowmansystems.sp5.model.client.SpEntryExit/3620680162"],0,7]'};
+        }
+        if (arg.url.endsWith('service/MetaQueryService') && arg.body.includes('FROM SpNeed ')) {
+          return {status: 200, body: mappedOk([{needId: 10, clientId: 99, providerId: 14259, serviceCodeId: 5, needDate: new Date('2026-10-01T12:00:00Z'), note: null, amount: null, status: 'Closed', outcome: 'Fully Met', reasonUnmet: null}])};
+        }
+        if (arg.url.endsWith('service/MetaQueryService') && arg.body.includes('FROM SpNeedService ')) {
+          return {status: 200, body: mappedOk([{serviceId: 20, needId: 10}])};
+        }
+        if (arg.url.endsWith('service/MetaQueryService') && arg.body.includes('FROM SpUser')) {
+          return {status: 200, body: mappedOk([{userId: 5465, userName: 'anance', active: true}])};
+        }
+        if (arg.url.endsWith('service/MetaQueryService') && arg.body.includes('FROM SpProvider')) {
+          return {status: 200, body: mappedOk([{providerId: 844, name: 'Synthetic PATH', active: true}])};
+        }
+        if (arg.url.endsWith('service/AuthenticationService')) {
+          return {status: 200, body: '//OK[0,[],0,7]'};
+        }
+        throw new Error('Unexpected RPC: ' + arg.url);
+      }
+      // readMode DOM inspect
+      return {accessLevel: 'System Admin II', shadowModeAvailable: true, shadowedUser: null, enterDataAsAvailable: false, enterDataAsProvider: null};
+    },
+  };
+  setSessionWire(page, BASE, WIRE);
+
+  // 1. Exit deletion nav-free
+  const delUi = createExitDeletionUi({page});
+  await delUi.confirmDelete({key: 'del-1', clientId: 99, enrollmentId: 555, providerId: 14259}, async () => { beforeConfirmCalls++; });
+  assert.equal(beforeConfirmCalls, 1);
+  assert.ok(calls.some(c => c.body.includes('|deleteExitData|I|1|2|3|4|1|5|555|')));
+
+  // 2. Need UI list nav-free
+  const needUi = createNeedUi({page});
+  const needs = await needUi.list({clientId: 99});
+  assert.equal(needs.length, 1);
+  assert.equal(needs[0].needId, 10);
+  assert.equal(needs[0].serviceCount, 1);
+
+  // 3. Session mode RPC transport withContext
+  const mode = createSessionMode({page, transport: 'rpc'});
+  const inside = await mode.withContext({shadow: {username: 'anance'}, enterDataAs: {providerId: 844}}, async active => {
+    assert.equal(active.shadowedUser, 'anance');
+    assert.equal(active.enterDataAsProvider, 'Synthetic PATH');
+    return 'ok';
+  });
+  assert.equal(inside, 'ok');
+  const after = await mode.inspect();
+  assert.equal(after.shadowedUser, null);
+  assert.equal(after.enterDataAsProvider, null);
+  assert.ok(calls.some(c => c.body.includes('|shadowUser|java.lang.Integer/3438268394|1|2|3|4|1|5|5|5465|')));
+  assert.ok(calls.some(c => c.body.includes('|enterDataAsProvider|java.lang.Integer/3438268394|1|2|3|4|1|5|5|844|')));
+  assert.ok(calls.some(c => c.body.includes('|clearEnterDataAsMode|')));
+  assert.ok(calls.some(c => c.body.includes('|clearShadowMode|')));
 });

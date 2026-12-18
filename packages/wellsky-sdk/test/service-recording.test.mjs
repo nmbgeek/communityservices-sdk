@@ -79,6 +79,13 @@ test('expired UI between service REST creation and UI completion resumes without
  for(const method of ['assertReady','inspect','complete']){const original=f.ui[method];f.ui[method]=(...args)=>withPageLock(page,()=>original(...args));}
  await f.recorder().record(row());await f.recorder().record(row());assert.equal(reconnections,1);assert.deepEqual(f.counts(),{creates:1,saves:1});
 });
+test('PATH services validate static HUD 4.14 choices and reject combined SSVF+PATH details',async()=>{
+ const f=fixture();
+ const ok=await f.recorder().record({...row('path-1'),body:{...row('path-1').body,pathInformation:{typeOfPathFundedService:'Re-engagement'}}});
+ assert.equal(ok.outcome,'verified');
+ await assert.rejects(f.recorder().record({...row('path-bad'),body:{...row('path-bad').body,pathInformation:{typeOfPathFundedService:'Not a PATH service'}}}),/Unknown Type of PATH/);
+ await assert.rejects(f.recorder().record({...row('both'),body:{...row('both').body,ssvfInformation:{typeOfSsvfService:'Shallow Subsidy'},pathInformation:{typeOfPathFundedService:'Re-engagement'}}}),/Cannot combine SSVF and PATH/);
+});
 test('bulk diagnostics retain reauthentication status and failed stage without copying payloads',async()=>{
  const f=fixture();f.ui.inspect=async()=>{throw Object.assign(new Error('session'),{name:'SessionInterruptedError',code:'SESSION_INTERRUPTED',reauthenticated:true,headers:{authorization:'secret'},body:'private'});};
  const result=await f.recorder().recordBulk([row(),row('skipped')]);assert.deepEqual(result.results[0].error,{name:'SessionInterruptedError',code:'SESSION_INTERRUPTED',stage:'ui-inspect',reauthenticated:true});assert.equal(result.results[1].outcome,'skipped');assert.doesNotMatch(JSON.stringify(result),/secret|private/);

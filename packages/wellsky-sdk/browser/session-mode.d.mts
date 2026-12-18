@@ -61,4 +61,6 @@ export interface SessionMode {
   withContext<T>(options: SessionModeContextOptions, work: (mode: SessionModeSnapshot) => Promise<T>): Promise<T>;
 }
 
-export function createSessionMode(options: {page: Page}): SessionMode;
+export type SessionModeTransport = 'ui' | 'rpc';
+
+export function createSessionMode(options: {page: Page; transport?: SessionModeTransport}): SessionMode;

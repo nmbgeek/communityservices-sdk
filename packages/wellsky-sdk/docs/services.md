@@ -53,6 +53,8 @@ Live evidence, confirmed fields, UI request sequence and limitations are in [ser
 
 Use `getSsvfServiceRules({typeOfSsvfService, ssvfFinancialAssistanceType})` to obtain the choices reproduced in a sandbox tenant, visible dependent fields, required flags, limits and REST/UI mappings. The recorder supports the three dependent benefit picklists and the Other explanation. Nonfinancial services no longer require a financial type or amount. Selecting a financial type requires both assistance dates. Invalid choices and answers for an inactive service branch fail before writes, including anywhere in a bulk batch. See [SSVF field rules and examples](../SSVF.md) for every choice and the scope of the UI verification.
 
+For PATH providers (`providerGrantType: "PATH"`), supply `body.pathInformation: { typeOfPathFundedService }` validated against the static HUD 4.14 list returned by `getPathServiceRules()`. Standard non-grant providers omit both `ssvfInformation` and `pathInformation` (combining both on one row is rejected). All three provider types verify Closed / Fully Met associated needs and execute nav-free over GWT-RPC when an active session wire is present.
+
 Rejected bulk rows retain a `message` and structured `error` fields, including the failed stage, code, kind, status, reauthentication result, and bounded causes when available. Use the [recovery example](../examples/durable-records.mts) to return those diagnostics to your application. A `SESSION_INTERRUPTED` result does not authorize automatic replay of the REST create or UI save.
 
 ## Independent needs and available service types

@@ -60,6 +60,7 @@ await mode.withContext(
 - `shadowUser` accepts `{ username }` or `{ userId }`. When an active session wire is present, the helper resolves the active `SpUser` record first and rejects missing, inactive, or ambiguous users with `SessionModeError` (`code: 'USER_NOT_FOUND'`).
 - `enterDataAs` accepts `{ providerId }` or `{ providerName }` and requires an exact, unambiguous match in the Enter Data As Provider Search dialog (`code: 'PROVIDER_NOT_FOUND'` otherwise).
 - All transitions serialize on the page lock and require an authenticated application page with no open dialogs (`code: 'DIALOG_OPEN'`).
+- By default (`transport: 'ui'`), `createSessionMode({ page })` drives the header UI controls so WellSky's client-side GWT memory stays synchronized for subsequent UI forms. For pure HQL / direct GWT-RPC workflows that do not interact with DOM forms, opt into `createSessionMode({ page, transport: 'rpc' })` to post `AuthenticationService` RPCs directly without opening search dialogs.
 
 ## Provider-scoped service transaction fields (Standard vs. PATH vs. SSVF)
 

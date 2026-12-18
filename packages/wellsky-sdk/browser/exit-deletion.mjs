@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {pageConnection, resolveUiConnection} from './connection.mjs';
-import {getSessionWire, openClientEntryExitTab} from './gwt-wire.mjs';
+import {buildServiceRpcRequest, getSessionWire, openClientEntryExitTab, postGwtRpc} from './gwt-wire.mjs';
 import {withPageLock} from './page-lock.mjs';
 import {createPlaywrightGwtSession} from './playwright-session.mjs';
 
@@ -292,8 +292,17 @@ export function createExitDeletionUi({page}) {
       const input = normalize(raw);
       await guard();
       if (await dialogs.count()) fail('close-dialogs-before-deletion');
-      if (getSessionWire(page, connection.moduleBaseUrl)) {
-        await openClientEntryExitTab(page, connection.moduleBaseUrl, input.clientId);
+      const wire = getSessionWire(page, connection.moduleBaseUrl);
+      if (wire) {
+        await guard();
+        await beforeConfirm();
+        const res = await postGwtRpc(page, buildServiceRpcRequest(
+          connection.moduleBaseUrl, wire, 'ClientService', 'deleteExitData', ['I'], [String(input.enrollmentId)],
+        ));
+        if (res.status !== 200 || !res.body.startsWith('//OK[') || !res.body.includes('SpEntryExit')) {
+          throw Error('Exit deletion RPC failed');
+        }
+        return;
       }
       if (!await page.getByText(new RegExp(`^Client - \\(${input.clientId}\\)`)).isVisible()) fail('client-mismatch');
       const edit = control(`ClientEntryExitTab.editExit-imageLink_${input.enrollmentId}`);

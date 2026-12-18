@@ -230,10 +230,21 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
   if(!pending){pending=load().catch(error=>{runCache.providers.delete(providerId);throw error;});runCache.providers.set(providerId,pending);}
   return pending;
  };
+ const activeClientFor=async(clientId,runCache)=>{
+  const load=async()=>{
+   const client=toItems(await api.clients.get({path:{clientId}}));
+   if(client.length!==1||client[0].clientId!==clientId||client[0].isActive===false)fail('active client required');
+   return client[0];
+  };
+  if(!runCache?.clients)return load();
+  let pending=runCache.clients.get(clientId);
+  if(!pending){pending=load().catch(error=>{runCache.clients.delete(clientId);throw error;});runCache.clients.set(clientId,pending);}
+  return pending;
+ };
  const discover=async(input,includeExit=false,{refreshPhase,legacy=false,runCache}={})=>{
   fields(input,['clientId','providerId','type','entryDate']);if(!positive(input.clientId)||!positive(input.providerId)||!entryExitTypes.includes(input.type))fail('client, provider and supported Entry/Exit type required');const at=date(input.entryDate);
   const locations=locationsByType[input.type];if(!locations||includeExit&&!locations.exit)fail(`assessment locations required for ${input.type}${includeExit?' including exit':''}`,{code:'ASSESSMENT_LOCATIONS_REQUIRED'});
-  const client=toItems(await api.clients.get({path:{clientId:input.clientId}}));if(client.length!==1||client[0].clientId!==input.clientId||client[0].isActive===false)fail('active client required');
+  await activeClientFor(input.clientId,runCache);
   const provider=await programFor(input.providerId,runCache);
   if(formCache&&!legacy){
    const phases=includeExit?['entry','interim','exit']:['entry','interim'];
@@ -482,7 +493,10 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     else if(plan.dateOfBirth!==undefined){
      if(historicalDobAt)await birthDates.verify({...dobContext,dateOfBirth:plan.dateOfBirth,effectiveDate:at,...historicalDobEvidence()});
      else{
-      const checked=await birthDates.validate({...dobContext,dateOfBirth:plan.dateOfBirth,effectiveDate:at,allowEntryCorrection:kind==='entry'});
+      const dobKey=JSON.stringify([input.clientId,code,plan.dateOfBirth,at,kind==='entry']);
+      const cachedChecked=!internal.preflight?internal.runCache?.dobValidated?.get(dobKey):undefined;
+      const checked=cachedChecked!==undefined?cachedChecked:await birthDates.validate({...dobContext,dateOfBirth:plan.dateOfBirth,effectiveDate:at,allowEntryCorrection:kind==='entry'});
+      if(internal.preflight&&internal.runCache?.dobValidated)internal.runCache.dobValidated.set(dobKey,checked);
       if(!checked?.historicalEntryBlank&&checked?.effectiveDate&&restDate(checked.effectiveDate)>restDate(at)){
        historicalDobAt=checked.effectiveDate;
        if(checked.historicalEffectiveDate&&restDate(checked.historicalEffectiveDate)<restDate(at))historicalDobFrom=checked.historicalEffectiveDate;
@@ -490,7 +504,10 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
      }
     }
     else{
-     carriedBirthDate=await birthDates.read(dobContext);
+     const carryKey=JSON.stringify([input.clientId,code]);
+     const cachedCarry=!internal.preflight?internal.runCache?.dobCarried?.get(carryKey):undefined;
+     carriedBirthDate=cachedCarry!==undefined?cachedCarry:await birthDates.read(dobContext);
+     if(internal.preflight&&internal.runCache?.dobCarried)internal.runCache.dobCarried.set(carryKey,carriedBirthDate);
      if(!carriedBirthDate.dateOfBirth||!carriedBirthDate.effectiveDate||restDate(carriedBirthDate.effectiveDate)>restDate(at))fail('carry-forward birth date is empty or follows assessment date');
      const expected=entry?.steps.birthDate?.value;
      if(expected&&expected.dateOfBirth!==carriedBirthDate.dateOfBirth)fail('carry-forward birth date changed since enrollment');
@@ -1264,7 +1281,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     if(kind==='exit'||kind==='addition')assertCoverage();
    };
    await validateHeadCoverage(true,anchorSnapshot);
-   const runCache={providers:new Map(),catalogRefreshes:new Map()};
+   const runCache={providers:new Map(),clients:new Map(),catalogRefreshes:new Map(),dobValidated:new Map(),dobCarried:new Map()};
    const toMember=m=>['entry','addition'].includes(kind)?{key:memberKey(input.key,m.clientId),clientId:m.clientId,providerId:context.providerId,type:context.type,entryDate:context.entryDate,assessment:m.assessment}:{key:memberKey(input.key,m.clientId),enrollmentKey:memberKey(catalog[m.clientId].entryKey,m.clientId),clientId:m.clientId,...(kind==='exit'?{exitDate:input.exitDate}:{reviewDate:input.reviewDate,...(amending?{amendReview:m.amendReview}:{})}),assessment:m.assessment};
    // Validate every member before any record mutation. The same client locks cover
    // preflight and execution, including overlaps with the single-client workflow.
@@ -1306,9 +1323,15 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     }
     return false;
    };
-   const findMember=clientId=>async({knownId,writeAttempted:memberWriteAttempted=false})=>{
+   const findMember=(clientId,prefetchedSnapshot)=>async({knownId,writeAttempted:memberWriteAttempted=false})=>{
     const expected=record.members[clientId]?.enrollmentId??catalog[clientId]?.enrollmentId??knownId;
-    if(expected){if(knownId&&knownId!==expected)fail('household enrollment identity changed');const snapshot=await readTarget({clientId,enrollmentId:expected},{partial:kind==='entry'&&clientId===input.headClientId&&!record.attached});return {found:true,value:expected,snapshot};}
+    if(expected){
+     if(knownId&&knownId!==expected)fail('household enrollment identity changed');
+     const cached=prefetchedSnapshot?.get(clientId);
+     if(cached){prefetchedSnapshot.delete(clientId);return {found:true,value:expected,snapshot:cached};}
+     const snapshot=await readTarget({clientId,enrollmentId:expected},{partial:kind==='entry'&&clientId===input.headClientId&&!record.attached});
+     return {found:true,value:expected,snapshot};
+    }
     if(clientId!==input.headClientId)fail('member enrollment has not been attached');
     const found=(await enrollments(api,clientId,{enrollmentSession,writeAttempted:memberWriteAttempted||await writeAttempted()})).filter(e=>e.enrollmentProvider===context.providerId&&e.type===context.type&&e.isActive&&e.projectExitDate==null&&restDate(e.projectStartDate)===restDate(context.entryDate));
     if(found.length>1)fail('duplicate matching enrollments');
@@ -1390,8 +1413,14 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     const snapshot=validateSnapshot(attached.snapshot,{clientId:head.clientId,enrollmentId:result.enrollmentId});
     await verifySeparateEnrollments(snapshot);
     for(const m of snapshot.members)record.members[m.clientId]??={clientId:m.clientId,enrollmentId:m.enrollmentId};record.attached=true;await persist();
-    await mapConcurrent(input.members.filter(m=>m.clientId!==head.clientId),4,async member=>{
-     const memberResult=await run('entry',toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,runCache,...memberEvidence(member.clientId),findEnrollment:findMember(member.clientId)});
+    const otherMembers=input.members.filter(m=>m.clientId!==head.clientId);
+    const prefetchedEntry=new Map();
+    if(otherMembers.length>1&&typeof enrollmentSession.readEnrollmentCohort==='function'){
+     const fetched=await readTargets(otherMembers.map(m=>({clientId:m.clientId,enrollmentId:record.members[m.clientId].enrollmentId})));
+     otherMembers.forEach((m,i)=>prefetchedEntry.set(m.clientId,fetched[i]));
+    }
+    await mapConcurrent(otherMembers,4,async member=>{
+     const memberResult=await run('entry',toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,runCache,...memberEvidence(member.clientId),findEnrollment:findMember(member.clientId,prefetchedEntry)});
      await saveMemberResult(member.clientId,memberResult);
     });
    }else if(kind==='addition'){
@@ -1505,8 +1534,9 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
     }
     for(const clientId of ids){const enrollmentId=catalog[clientId].enrollmentId,{snapshot}=await readReview({clientId,enrollmentId},postReviewByClient.get(clientId));record.members[clientId]??={clientId,enrollmentId};record.members[clientId].reviewId=snapshot.reviews.find(r=>r.type==='Update'&&restDate(r.reviewDate)===restDate(input.reviewDate)).reviewId;await persist();}
     if(new Set(ids.map(id=>record.members[id].reviewId)).size!==ids.length)fail('duplicate household review IDs');
+    const prefetchedInterim=new Map(postReviewByClient);
     await mapConcurrent(input.members,4,async member=>{
-     const memberResult=await run('interim',toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,runCache,...memberEvidence(member.clientId),reviewClients:ids,findEnrollment:findMember(member.clientId),readReview});
+     const memberResult=await run('interim',toMember(member),{locked:true,owner,operation,headClientId:input.headClientId,runCache,...memberEvidence(member.clientId),reviewClients:ids,findEnrollment:findMember(member.clientId,prefetchedInterim),readReview});
      await saveMemberResult(member.clientId,memberResult);
     });
    }else if(kind==='exit'){
@@ -1535,16 +1565,19 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
       return exit;
     };
     const inspect=async()=>{
-     const exits=[];let headSnapshot;
+     const exits=[];let headSnapshot,targetSnapshot;
+     const snapshotsByClient=new Map();
      const snapshots=await readTargets(ids.map(clientId=>({clientId,enrollmentId:catalog[clientId].enrollmentId})));
      for(let i=0;i<ids.length;i++){
       const clientId=ids[i],snapshot=snapshots[i];
+      snapshotsByClient.set(clientId,snapshot);
       if(clientId===input.headClientId)headSnapshot=snapshot;
+      if(clientId===target.clientId)targetSnapshot=snapshot;
       exits.push(await inspectMember(clientId,snapshot));
      }
      const saved=exits.filter(e=>e.projectExitDate!==null);
      if(saved.length&&new Set(saved.map(e=>e.exitSubgroupId)).size!==1)fail('household exits are not linked');
-     return {found:saved.length===ids.length,partial:saved.length>0,exits,headSnapshot};
+     return {found:saved.length===ids.length,partial:saved.length>0,exits,headSnapshot,targetSnapshot,snapshotsByClient};
     };
     let observed=await inspect();
     if(!observed.found){
@@ -1558,7 +1591,7 @@ export function createEnrollmentWorkflow({api,discovery,helpers,store,enrollment
         if(attempted)fail('uncertain household exit requires reconciliation');
         record.exitStep='attempted';await persist();
         operation.attempted=true;attempted=true;
-       });
+       },{snapshot:observed.targetSnapshot});
       }catch(error){failure=error;}
       if(!attempted)throw failure??new EnrollmentWorkflowError('uncertain household exit requires reconciliation');
      }else{

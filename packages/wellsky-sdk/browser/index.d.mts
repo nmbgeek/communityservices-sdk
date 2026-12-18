@@ -99,6 +99,7 @@ export function createClientWorkflows(options:{page:Page;store:UiMutationStore})
 export function createFileGwtMutationStore(directory:string):GwtMutationStore & UiMutationStore;
 export * from './service-recording.mjs';
 export * from './ssvf-rules.mjs';
+export * from './path-rules.mjs';
 export * from './program-discovery.mjs';
 export * from './enrollment-workflow.mjs';
 export {entryExitTypes} from './entry-exit-types.mjs';

@@ -1,6 +1,6 @@
 import {pageConnection} from './connection.mjs';
 import {decodeMappedResponse} from './gwt-mapped.mjs';
-import {buildMappedRequest,getSessionWire,postGwtRpc} from './gwt-wire.mjs';
+import {buildMappedRequest,buildServiceRpcRequest,getSessionWire,postGwtRpc} from './gwt-wire.mjs';
 import {withPageLock} from './page-lock.mjs';
 
 const positiveId=n=>Number.isSafeInteger(n)&&n>0&&n<=2147483647;
@@ -47,9 +47,12 @@ function validateEdaTarget(target) {
 }
 
 /** Browser session mode helper for WellSky Shadow Mode and Enter Data As (EDA).
- * Drives the UI mode anchors so server session state and client-side GWT state stay synchronized. */
-export function createSessionMode({page}) {
+ * Default transport ('ui') drives UI anchors so server session state and client-side GWT state stay synchronized.
+ * Optional transport ('rpc') posts AuthenticationService RPCs directly (~100 ms) for pure HQL/GWT-RPC callers. */
+export function createSessionMode({page,transport='ui'}) {
+ if(transport!=='ui'&&transport!=='rpc')fail('INVALID_INPUT','Session mode transport must be "ui" or "rpc"');
  const connection=pageConnection(page),base=connection.moduleBaseUrl;
+ let rpcState=null;
  const guard=()=>{
   const u=new URL(page.url());
   if(u.origin+u.pathname!==base+'index.html')fail('MODE_TRANSITION_FAILED','Configured application page required');
@@ -63,7 +66,7 @@ export function createSessionMode({page}) {
 
  const readMode=async()=>{
   guard();await ready();
-  return page.evaluate(()=>{
+  const dom=await page.evaluate(()=>{
    const visible=el=>!!el&&el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden';
    const textOf=sel=>{const e=document.querySelector(sel);return visible(e)?e.innerText.replace(/\s+/g,' ').trim()||null:null;};
    const edaEl=document.querySelector('[id="enterDataAsProviderAnchor"]');
@@ -76,6 +79,33 @@ export function createSessionMode({page}) {
     enterDataAsProvider:edaName,
    };
   });
+  if(transport==='rpc'&&rpcState){
+   return {
+    ...dom,
+    shadowedUser:rpcState.shadowedUser,
+    enterDataAsAvailable:rpcState.shadowedUser!==null?true:dom.enterDataAsAvailable,
+    enterDataAsProvider:rpcState.enterDataAsProvider,
+   };
+  }
+  return dom;
+ };
+
+ const requireRpcWire=()=>{
+  const wire=getSessionWire(page,base);
+  if(!wire)fail('MODE_TRANSITION_FAILED','Active session wire required for RPC session mode transport');
+  return wire;
+ };
+
+ const resolveProviderHql=async(wire,target)=>{
+  const escaped=target.providerName?target.providerName.replaceAll("'","''"):null;
+  const where=target.providerId!==undefined?`p.providerId = ${target.providerId}`:`p.name = '${escaped}'`;
+  const res=await postGwtRpc(page,buildMappedRequest(base,wire,`SELECT p.providerId AS providerId, p.name AS name, p.active AS active FROM SpProvider AS p WHERE ${where}`,10));
+  if(res.status!==200||!res.body.startsWith('//OK['))fail('PROVIDER_NOT_FOUND','Unable to look up provider for Enter Data As');
+  const decoded=decodeMappedResponse(res.body);
+  const activeRows=decoded.rows.filter(r=>r.active===true&&positiveId(r.providerId)&&typeof r.name==='string'&&r.name);
+  if(!activeRows.length)fail('PROVIDER_NOT_FOUND','Active provider not found for Enter Data As');
+  if(activeRows.length>1)fail('PROVIDER_NOT_FOUND','Ambiguous provider match for Enter Data As');
+  return {providerId:activeRows[0].providerId,providerName:activeRows[0].name};
  };
 
  const resolveUserHql=async(wire,target)=>{
@@ -107,6 +137,15 @@ export function createSessionMode({page}) {
   const wantedUsername=resolved?.username??target.username;
   if(wantedUsername&&before.shadowedUser&&before.shadowedUser.toLowerCase()===wantedUsername.toLowerCase()){
    return {outcome:'already-active',userId:resolved?.userId??target.userId??null,username:before.shadowedUser,mode:before};
+  }
+  if(transport==='rpc'){
+   const rpcWire=requireRpcWire();
+   const user=resolved??await resolveUserHql(rpcWire,target);
+   if(!user)fail('USER_NOT_FOUND','Active user not found for Shadow Mode');
+   const resp=await postGwtRpc(page,buildServiceRpcRequest(base,rpcWire,'AuthenticationService','shadowUser',['java.lang.Integer/3438268394'],['5',String(user.userId)]));
+   if(resp.status!==200||!resp.body.startsWith('//OK['))fail('MODE_TRANSITION_FAILED','Shadow Mode RPC transition failed');
+   rpcState={shadowedUser:user.username,enterDataAsProvider:null};
+   return {outcome:'switched',userId:user.userId,username:user.username,mode:await readMode()};
   }
 
   await page.locator('[id="ShadowModeAnchor.adminShadowUser"]').click();
@@ -175,6 +214,13 @@ export function createSessionMode({page}) {
   guard();await ready();await assertNoDialogs();
   const before=await readMode();
   if(!before.shadowedUser)return {outcome:'already-clear',mode:before};
+  if(transport==='rpc'){
+   const rpcWire=requireRpcWire();
+   const resp=await postGwtRpc(page,buildServiceRpcRequest(base,rpcWire,'AuthenticationService','clearShadowMode',[],[]));
+   if(resp.status!==200||!resp.body.startsWith('//OK['))fail('MODE_TRANSITION_FAILED','Clearing Shadow Mode RPC failed');
+   rpcState={shadowedUser:null,enterDataAsProvider:null};
+   return {outcome:'cleared',mode:await readMode()};
+  }
   const rpc=waitAuthRpc('clearShadowMode');
   await page.locator('[id="shadowModeUserAnchor"]').click();
   const resp=await rpc;
@@ -195,6 +241,17 @@ export function createSessionMode({page}) {
   }
   if(target.providerName&&before.enterDataAsProvider&&before.enterDataAsProvider.toLowerCase()===target.providerName.toLowerCase()){
    return {outcome:'already-active',providerId:null,providerName:before.enterDataAsProvider,mode:before};
+  }
+  if(transport==='rpc'){
+   const rpcWire=requireRpcWire();
+   const provider=await resolveProviderHql(rpcWire,target);
+   if(before.enterDataAsProvider&&before.enterDataAsProvider.toLowerCase()===provider.providerName.toLowerCase()){
+    return {outcome:'already-active',providerId:provider.providerId,providerName:before.enterDataAsProvider,mode:before};
+   }
+   const resp=await postGwtRpc(page,buildServiceRpcRequest(base,rpcWire,'AuthenticationService','enterDataAsProvider',['java.lang.Integer/3438268394'],['5',String(provider.providerId)]));
+   if(resp.status!==200||!resp.body.startsWith('//OK['))fail('MODE_TRANSITION_FAILED','Enter Data As RPC transition failed');
+   rpcState={shadowedUser:before.shadowedUser,enterDataAsProvider:provider.providerName};
+   return {outcome:'switched',providerId:provider.providerId,providerName:provider.providerName,mode:await readMode()};
   }
 
   await page.locator('[id="enterDataAsModeAnchor"]').click();
@@ -274,6 +331,13 @@ export function createSessionMode({page}) {
   guard();await ready();await assertNoDialogs();
   const before=await readMode();
   if(!before.enterDataAsProvider)return {outcome:'already-clear',mode:before};
+  if(transport==='rpc'){
+   const rpcWire=requireRpcWire();
+   const resp=await postGwtRpc(page,buildServiceRpcRequest(base,rpcWire,'AuthenticationService','clearEnterDataAsMode',[],[]));
+   if(resp.status!==200||!resp.body.startsWith('//OK['))fail('MODE_TRANSITION_FAILED','Clearing Enter Data As RPC failed');
+   rpcState={shadowedUser:before.shadowedUser,enterDataAsProvider:null};
+   return {outcome:'cleared',mode:await readMode()};
+  }
   const rpc=waitAuthRpc('clearEnterDataAsMode');
   await page.locator('[id="enterDataAsProviderAnchor"]').click();
   const resp=await rpc;

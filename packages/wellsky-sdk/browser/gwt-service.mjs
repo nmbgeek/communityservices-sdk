@@ -157,9 +157,10 @@ function analyzeService(parsed,expectedContext) {
  const needStatusIdx=needIdx+31;
  if(clientId!==expectedContext.clientId||providerId!==expectedContext.providerId||!positive(needId)||!positive(serviceCodeId))unsupported('need-identity-mismatch');
 
- // Around provSvcIdx: -13=groupId, -12=serviceId, -4=endDate, -2=providerId, -1=startDate, 0=SpProviderSpecificService
+ // Around provSvcIdx: -13=groupId, -12=serviceId, -6=pathFundedServiceTypeId, -4=endDate, -2=providerId, -1=startDate, 0=SpProviderSpecificService
  const serviceId=resolveInt(items[provSvcIdx-12],objsById);
  const groupId=resolveInt(items[provSvcIdx-13],objsById);
+ const pathServiceTypeId=resolveInt(items[provSvcIdx-6],objsById);
  const svcProviderId=resolveInt(items[provSvcIdx-2],objsById);
  if(serviceId!==expectedContext.serviceId||svcProviderId!==expectedContext.providerId||!positive(groupId))unsupported('service-identity-mismatch');
  const serviceEnd=resolveDateIso(items[provSvcIdx-4],objsById);
@@ -170,14 +171,23 @@ function analyzeService(parsed,expectedContext) {
  const prov2Idx=items.findIndex((x,i)=>i>provSvcIdx&&x.kind==='object'&&x.type===SP_PROVIDER_TYPE);
  if(prov2Idx<0||prov2Idx>=userIdx)unsupported('service-provider2-missing');
 
+ const isPicklistRef=item=>{
+  if(!item)return false;
+  if(item.kind==='null')return true;
+  if(item.kind==='object'&&item.type===SP_PICKLIST_VALUE_TYPE)return true;
+  if(item.kind==='backref'){
+   const target=objsById.get(-item.ref);
+   return target?.kind==='object'&&target.type===SP_PICKLIST_VALUE_TYPE;
+  }
+  return false;
+ };
  const hasNoteAnchors=idx=>{
   if(idx<=prov2Idx||idx+31>=userIdx)return false;
   if(items[idx].kind!=='string'&&items[idx].kind!=='null')return false;
   if(resolveBool(items[idx+1],objsById)!==true)return false;
   if(resolveBool(items[idx+10],objsById)!==false)return false;
   if(resolveBool(items[idx+15],objsById)!==false)return false;
-  const svcType=items[idx+31];
-  return svcType?.kind==='null'||(svcType?.kind==='object'&&svcType.type===SP_PICKLIST_VALUE_TYPE);
+  return isPicklistRef(items[idx+31]);
  };
 
  let noteIdx=-1;
@@ -211,7 +221,7 @@ function analyzeService(parsed,expectedContext) {
  }
  return {
   svcCodeIdx,needIdx,groupIdx,provSvcIdx,userIdx,noteIdx,
-  needId,groupId,serviceCodeId,needOutcomeIdx,needStatusIdx,
+  needId,groupId,serviceCodeId,pathServiceTypeId,needOutcomeIdx,needStatusIdx,
   serviceStart,serviceEnd,amountIdx,faEndIdx,faStartIdx,faTypeIdIdx,otherTextIdx,svcTypeIdx,
  };
 }
@@ -244,10 +254,17 @@ export function decodeServiceSnapshot(body,expectedContext,picklists,timezone) {
  let typeOfSsvfService;
  const svcTypeItem=items[a.svcTypeIdx];
  if(svcTypeItem?.kind==='object'&&svcTypeItem.type===SP_PICKLIST_VALUE_TYPE){
-  // SpPicklistValue has name at +14 (relative to its object tag)
+  // SpPicklistValue has name at +14 (relative to its object tag); an empty stub has null name.
   const nameItem=items[a.svcTypeIdx+14];
-  if(nameItem?.kind!=='string'||!nameItem.value)unsupported('ssvf-type-name');
-  typeOfSsvfService=nameItem.value;
+  if(nameItem?.kind==='string'&&nameItem.value)typeOfSsvfService=nameItem.value;
+  else if(nameItem?.kind!=='null')unsupported('ssvf-type-name');
+ }else if(svcTypeItem?.kind==='backref'){
+  const target=objsById.get(-svcTypeItem.ref);
+  if(target?.kind!=='object'||target.type!==SP_PICKLIST_VALUE_TYPE)unsupported('ssvf-type-shape');
+  const tIdx=items.indexOf(target);
+  const nameItem=tIdx>=0?items[tIdx+14]:undefined;
+  if(nameItem?.kind==='string'&&nameItem.value)typeOfSsvfService=nameItem.value;
+  else if(nameItem?.kind!=='null')unsupported('ssvf-type-name');
  }else if(svcTypeItem?.kind!=='null'){
   unsupported('ssvf-type-shape');
  }
@@ -262,6 +279,7 @@ export function decodeServiceSnapshot(body,expectedContext,picklists,timezone) {
   needId:a.needId,
   groupId:a.groupId,
   serviceCodeId:a.serviceCodeId,
+  pathServiceTypeId:a.pathServiceTypeId,
   snapshot:{
    needStatus,
    needOutcome,

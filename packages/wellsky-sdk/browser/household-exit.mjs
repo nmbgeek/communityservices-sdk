@@ -106,9 +106,10 @@ export function createHouseholdExitUi({page}){
   return cachedExitPicklists;
  };
  const assertConfiguredPage=()=>{const url=new URL(page.url());if(url.origin!==new URL(base).origin||url.pathname!==new URL(base).pathname+'index.html')throw Error('Configured application page required');};
- const saveExitFast=async(input,beforeSave,wire)=>{
+ const saveExitFast=async(input,beforeSave,wire,providedSnapshot)=>{
   validate(input);assertConfiguredPage();await cancel();
-  const snapshot=await reader.readEnrollment({clientId:input.clientId,enrollmentId:input.enrollmentId});
+  const reusable=providedSnapshot&&providedSnapshot.source==='gwt-rpc'&&providedSnapshot.tenant===connection.tenant&&providedSnapshot.clientId===input.clientId&&providedSnapshot.enrollmentId===input.enrollmentId&&Array.isArray(providedSnapshot.members)&&Array.isArray(providedSnapshot.exits);
+  const snapshot=reusable?providedSnapshot:await reader.readEnrollment({clientId:input.clientId,enrollmentId:input.enrollmentId});
   const desired=[...input.clientIds].sort((a,b)=>a-b);
   if(!Array.isArray(snapshot.members)||!Array.isArray(snapshot.exits))throw Error('Exit household read incomplete');
   for(const clientId of desired){
@@ -147,12 +148,12 @@ export function createHouseholdExitUi({page}){
   const saved=await postGwtRpc(page,rpc);
   if(saved.status!==200||!saved.body.startsWith('//OK['))throw Error('Exit save failed');
  };
- const saveExit=Object.assign((input,beforeSave)=>withPageLock(page,async()=>{
+ const saveExit=Object.assign((input,beforeSave,options)=>withPageLock(page,async()=>{
   const wire=getSessionWire(page,base);
   if(wire){
    let committed=false;
    try{
-    await saveExitFast(input,async()=>{committed=true;if(typeof beforeSave==='function')await beforeSave();},wire);
+    await saveExitFast(input,async()=>{committed=true;if(typeof beforeSave==='function')await beforeSave();},wire,options?.snapshot);
     return;
    }catch(err){
     if(committed||!(err instanceof GwtDtoUnsupportedError))throw err;

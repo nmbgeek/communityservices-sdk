@@ -1,5 +1,6 @@
 import {pageConnection} from './connection.mjs';
 import {decodeMappedResponse} from './gwt-mapped.mjs';
+import {getSessionWire} from './gwt-wire.mjs';
 import {withPageLock} from './page-lock.mjs';
 const id=n=>{if(!Number.isSafeInteger(n)||n<1)throw Error('Positive integer ID required');return n;};
 
@@ -53,8 +54,10 @@ export function createNeedUi({page}){
  };
  const all=(query,key)=>collectNeedPages((offset,size)=>mapped(query,offset,size),key);
  const readNeeds=async clientId=>{
-  const rows=await all(`SELECT n.needId AS needId, n.clientId AS clientId, n.providerId AS providerId, n.codeId AS serviceCodeId, n.dateSet AS needDate, n.note AS note, n.amount AS amount, n.status.name AS status, n.outcome.name AS outcome, n.reasonUnmet.name AS reasonUnmet FROM SpNeed AS n WHERE n.active = true AND n.clientId = ${id(clientId)} ORDER BY n.needId`,'needId');
-  const services=await all(`SELECT s.needServiceId AS serviceId, s.needId AS needId FROM SpNeedService AS s WHERE s.active = true AND s.clientId = ${id(clientId)} ORDER BY s.needServiceId`,'serviceId');
+  const [rows,services]=await Promise.all([
+   all(`SELECT n.needId AS needId, n.clientId AS clientId, n.providerId AS providerId, n.codeId AS serviceCodeId, n.dateSet AS needDate, n.note AS note, n.amount AS amount, n.status.name AS status, n.outcome.name AS outcome, n.reasonUnmet.name AS reasonUnmet FROM SpNeed AS n WHERE n.active = true AND n.clientId = ${id(clientId)} ORDER BY n.needId`,'needId'),
+   all(`SELECT s.needServiceId AS serviceId, s.needId AS needId FROM SpNeedService AS s WHERE s.active = true AND s.clientId = ${id(clientId)} ORDER BY s.needServiceId`,'serviceId'),
+  ]);
   return rows.map(n=>({...n,note:n.note??'',serviceCount:services.filter(s=>s.needId===n.needId).length}));
  };
  const providerRow=()=>page.getByText('Provider',{exact:true}).locator('xpath=ancestor::tr[.//*[@role="button"]][1]');
@@ -116,7 +119,18 @@ export function createNeedUi({page}){
   for(const [part,value]of Object.entries(parts)){const field=page.getByLabel('Date of Need '+part,{exact:true});if(['Month','Day','Year'].includes(part)){await field.fill(value,{timeout:30000});await field.press('Tab',{timeout:30000});}else await field.selectOption(value,{timeout:30000});}
  };
  return {connection,
-  list:({clientId})=>withPageLock(page,async()=>{await open(clientId);return readNeeds(clientId);}),
+  list:({clientId})=>withPageLock(page,async()=>{
+   id(clientId);
+   const activeWire=getSessionWire(page,base);
+   if(activeWire){
+    guard();
+    if(await page.locator('[role=dialog]:visible').count()||await page.locator('[id$=".saveAndExit"]:visible,[id="EditNeedView.save"]:visible').count())throw Error('Close unfinished forms before need/catalog workflow');
+    if(await byId('formfield-password').isVisible())throw Error('Authenticated need read context unavailable');
+    wire=activeWire;
+    return readNeeds(clientId);
+   }
+   await open(clientId);return readNeeds(clientId);
+  }),
   listServiceTypes:context=>withPageLock(page,()=>catalog(context)),
   listServiceQuicklist:context=>withPageLock(page,()=>quicklist(context)),
   create:(values,beforeSave)=>withPageLock(page,async()=>{

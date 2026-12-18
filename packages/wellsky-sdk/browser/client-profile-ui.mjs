@@ -1,8 +1,11 @@
 import {pageConnection} from './connection.mjs';
 import {normalizeProfileAlias} from './client-profile.mjs';
+import {buildUpdateClientSexRpc,GwtDtoUnsupportedError} from './gwt-dto.mjs';
 import {decodeMappedResponse} from './gwt-mapped.mjs';
-import {buildMappedRequest,buildPicklistDataRequest,decodeGwtPicklistData,getSessionWire,postGwtBatch,readClientRecordHql} from './gwt-wire.mjs';
+import {buildMappedRequest,buildPicklistDataRequest,buildServiceRpcRequest,decodeGwtPicklistData,getSessionWire,postGwtBatch,postGwtRpc,readClientRecordHql} from './gwt-wire.mjs';
 import {withPageLock} from './page-lock.mjs';
+
+const SAFE_PROFILE_TEXT=/^[A-Za-z0-9 '.-]*$/;
 
 const nameLabels={firstName:'Client First Name',middleName:'Client Middle Name',lastName:'Client Last Name',suffix:'Client Suffix'};
 const rowLabels={search_alias:'Alias',socSecNo:'Social Security',nameDataQuality:'Name Data Quality',ssnDataQuality:'SSN Data Quality',veteranStatus:'U.S. Military Veteran?',sex:'Sex'};
@@ -65,12 +68,12 @@ export function createClientProfileUi({page}) {
   }
   return {values,choices};
  };
- let cachedPicklistPolicy,cachedChoices;
+ let cachedPicklistPolicy,cachedChoices,cachedPicklistBody;
  const inspectFast=async(clientId,wire)=>{
   id(clientId);if(new URL(page.url()).origin+new URL(page.url()).pathname!==base+'index.html')throw Error('Configured application page required');await ready();
   if(await page.locator('[role=dialog]:visible').count())throw Error('Close dialogs before profile workflow');
   const hql=`SELECT c.clientId AS clientId, c.active AS active, c.firstName AS firstName, c.middleName AS middleName, c.lastName AS lastName, c.suffix AS suffix, c.searchAlias AS search_alias, c.socSecNo AS socSecNo, c.nameDataQualityValue.name AS nameDataQuality, c.ssnDataQualityValue.name AS ssnDataQuality, c.veteranStatus.name AS veteranStatus, c.sex.name AS sex FROM SpClient AS c WHERE c.clientId = ${clientId}`;
-  const needChoices=!cachedChoices||cachedPicklistPolicy!==wire.policy;
+  const needChoices=!cachedChoices||!cachedPicklistBody||cachedPicklistPolicy!==wire.policy;
   const reqs=[buildMappedRequest(base,wire,hql,5)];
   if(needChoices)reqs.push(buildPicklistDataRequest(base,wire,PROFILE_PICKLISTS.map(([,c])=>c)));
   const [clientRes,plRes]=await postGwtBatch(page,reqs);
@@ -95,7 +98,7 @@ export function createClientProfileUi({page}) {
     if(!opts.length)throw Error('Empty profile picklist: '+code);
     next[field]=opts;
    }
-   cachedPicklistPolicy=wire.policy;cachedChoices=next;
+   cachedPicklistPolicy=wire.policy;cachedChoices=next;cachedPicklistBody=plRes.body;
   }
   const choices=Object.fromEntries(Object.entries(cachedChoices).map(([k,v])=>[k,[...v]]));
   for(const [field] of PROFILE_PICKLISTS)if(values[field]&&!choices[field].includes(values[field]))throw Error('Stored profile choice missing from picklist');
@@ -109,7 +112,76 @@ export function createClientProfileUi({page}) {
   }
   await open(clientId);try{return await read();}finally{await cancel();}
  });
+ const updateSexFast=async({clientId,sex,expected,beforeSave,requireUnchangedSex,normalizeAliasParentheses},wire)=>{
+  id(clientId);if(new URL(page.url()).origin+new URL(page.url()).pathname!==base+'index.html')throw Error('Configured application page required');await ready();
+  if(await page.locator('[role=dialog]:visible').count())throw Error('Close dialogs before profile workflow');
+  const hql=`SELECT c.clientId AS clientId, c.active AS active, c.firstName AS firstName, c.middleName AS middleName, c.lastName AS lastName, c.suffix AS suffix, c.searchAlias AS search_alias, c.socSecNo AS socSecNo, c.nameDataQualityValue.name AS nameDataQuality, c.ssnDataQualityValue.name AS ssnDataQuality, c.veteranStatus.name AS veteranStatus, c.sex.name AS sex FROM SpClient AS c WHERE c.clientId = ${clientId}`;
+  const needChoices=!cachedChoices||!cachedPicklistBody||cachedPicklistPolicy!==wire.policy;
+  const reqs=[
+   buildMappedRequest(base,wire,hql,5),
+   buildServiceRpcRequest(base,wire,'ClientService','getClient',['I'],[String(clientId)]),
+  ];
+  if(needChoices)reqs.push(buildPicklistDataRequest(base,wire,PROFILE_PICKLISTS.map(([,c])=>c)));
+  const [hqlRes,clientRes,plRes]=await postGwtBatch(page,reqs);
+  if(hqlRes.status!==200||clientRes.status!==200||!clientRes.body.startsWith('//OK['))throw new GwtDtoUnsupportedError('profile-read-failed');
+  let data;
+  try{data=decodeMappedResponse(hqlRes.body);}catch(err){throw new GwtDtoUnsupportedError('profile-hql-decode:'+err.message);}
+  if(data.total!==1||data.rows.length!==1)throw new GwtDtoUnsupportedError('profile-hql-missing');
+  const row=data.rows[0];
+  if(row.clientId!==clientId||row.active!==true)throw new GwtDtoUnsupportedError('profile-inactive');
+  const str=v=>v===null||v===undefined?'':typeof v==='string'?v:(()=>{throw new GwtDtoUnsupportedError('profile-field-type');})();
+  const values={
+   firstName:str(row.firstName),middleName:str(row.middleName),lastName:str(row.lastName),suffix:str(row.suffix),
+   search_alias:str(row.search_alias),socSecNo:str(row.socSecNo),
+   nameDataQuality:str(row.nameDataQuality),ssnDataQuality:str(row.ssnDataQuality),veteranStatus:str(row.veteranStatus),sex:str(row.sex),
+  };
+  if(values.socSecNo&&!/^[0-9X]{1,9}$/.test(values.socSecNo))throw new GwtDtoUnsupportedError('profile-ssn-format');
+  if(needChoices){
+   if(!plRes||plRes.status!==200||!plRes.body.startsWith('//OK['))throw new GwtDtoUnsupportedError('profile-picklists-failed');
+   let map;
+   try{map=decodeGwtPicklistData(plRes.body);}catch(err){throw new GwtDtoUnsupportedError('profile-picklists-decode:'+err.message);}
+   const next={};
+   for(const [field,code] of PROFILE_PICKLISTS){
+    const opts=(map.get(code)??[]).filter(v=>v.active&&!v.isHeader&&typeof v.name==='string'&&v.name).map(v=>v.name);
+    if(!opts.length)throw new GwtDtoUnsupportedError('profile-picklist-empty:'+code);
+    next[field]=opts;
+   }
+   cachedPicklistPolicy=wire.policy;cachedChoices=next;cachedPicklistBody=plRes.body;
+  }
+  const choices=Object.fromEntries(Object.entries(cachedChoices).map(([k,v])=>[k,[...v]]));
+  for(const [field] of PROFILE_PICKLISTS)if(values[field]&&!choices[field].includes(values[field]))throw new GwtDtoUnsupportedError('profile-stored-choice-missing');
+  const current={values,choices};
+  if(!current.choices.sex.includes(sex))throw Error('Sex option unavailable');
+  for(const [key,value] of Object.entries(expected))if((requireUnchangedSex||key!=='sex')&&current.values[key]!==value)throw Error('Client Record changed before Sex save');
+  let newAlias;
+  if(normalizeAliasParentheses){
+   if(current.values.sex!==expected.sex||normalizeProfileAlias(expected.search_alias)===expected.search_alias)throw Error('Client Record changed before alias and Sex save');
+   newAlias=normalizeProfileAlias(expected.search_alias);
+  }else if(current.values.sex===sex)return current;
+  // Fall back to UI when any name or target alias has characters that can trigger WellSky's client-side validation alert.
+  const targetAlias=newAlias??values.search_alias;
+  if(![values.firstName,values.middleName,values.lastName,values.suffix,targetAlias].every(v=>SAFE_PROFILE_TEXT.test(v))){
+   throw new GwtDtoUnsupportedError('profile-unsafe-name-alias-chars');
+  }
+  const rpc=buildUpdateClientSexRpc({moduleBaseUrl:base,wire,clientBody:clientRes.body,picklistBody:cachedPicklistBody,clientId,sex,expected:values,newAlias});
+  await beforeSave();
+  const saved=await postGwtRpc(page,rpc);
+  if(saved.status!==200||!saved.body.startsWith('//OK['))throw Error('Client Record save failed');
+  const hqlValues=await readClientRecordHql(page,base,wire,clientId);
+  const wanted={...expected,...(normalizeAliasParentheses?{search_alias:newAlias}:{}),sex};
+  if(!Object.keys(wanted).every(k=>hqlValues[k]===wanted[k]))throw Error('Client Record save did not persist');
+  return {values:hqlValues,choices:current.choices};
+ };
  const updateSex=({clientId,sex,expected,beforeSave,afterSaveClick,requireUnchangedSex=false,normalizeAliasParentheses=false})=>withPageLock(page,async()=>{
+  const wire=getSessionWire(page,base);
+  if(wire&&!afterSaveClick){
+   let committed=false;
+   try{
+    return await updateSexFast({clientId,sex,expected,beforeSave:async()=>{committed=true;await beforeSave();},requireUnchangedSex,normalizeAliasParentheses},wire);
+   }catch(err){
+    if(committed||!(err instanceof GwtDtoUnsupportedError))throw err;
+   }
+  }
   await open(clientId);let attempted=false,verified=false;
   try{
    const current=await read();

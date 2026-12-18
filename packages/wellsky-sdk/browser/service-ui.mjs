@@ -5,6 +5,7 @@ import {buildDirectServiceSaveRpcs,buildFundBalanceQuery,decodeServiceSnapshot} 
 import {buildMappedRequest,buildPicklistDataRequest,buildServiceRpcRequest,decodeGwtPicklistData,getSessionWire,postGwtBatch,postGwtRpc} from './gwt-wire.mjs';
 import {withPageLock} from './page-lock.mjs';
 import {readSsvfInformation} from './ssvf-rules.mjs';
+import {readPathInformation} from './path-rules.mjs';
 const id=n=>{if(!Number.isSafeInteger(n)||n<=0)throw Error('Positive integer ID required');return n;};
 const FUND_PICKLIST_CODES=['FUND_COMPATIBLE_ALL','FUND_COMPATIBLE_SELECTED','FUND_COMPATIBLE_NOTSELECTED','FUND_AVAILABILITY_ALLOCATED','FUND_AVAILABILITY_OPENALL'];
 const SERVICE_PICKLIST_CODES=['STATUS','SERVICEOUTCOME','HUD_SSVFFINASSISTTYPE'];
@@ -17,8 +18,19 @@ export function createServiceUi({page}) {
   const ready=()=>page.waitForFunction(()=>!document.body.innerText.includes('Processing...')&&!document.body.innerText.includes('Loading...'),null,{timeout:30000});
   const assertReady=async()=>{guard();await ready();if(await page.locator('[role=dialog]:visible').count()||await page.locator('[id="formfield-password"]:visible').count())throw Error('Authenticated application page with no open dialogs required');};
   let readWire,groupId;
-  let cachedPolicy,cachedFundCodes,cachedServicePicklists,cachedTimezone;
-  const ensureCache=wire=>{if(cachedPolicy!==wire.policy){cachedPolicy=wire.policy;cachedFundCodes=undefined;cachedServicePicklists=undefined;}};
+  let cachedPolicy,cachedFundCodes,cachedServicePicklists,cachedTimezone,cachedPathTypeNames,lastInspect;
+  const ensureCache=wire=>{if(cachedPolicy!==wire.policy){cachedPolicy=wire.policy;cachedFundCodes=undefined;cachedServicePicklists=undefined;cachedPathTypeNames=new Map();lastInspect=undefined;}};
+  const inspectKey=context=>JSON.stringify([context.clientId,context.serviceId,context.providerId,context.serviceNote??null]);
+  const resolvePathTypeName=async(wire,valueId)=>{
+    ensureCache(wire);
+    if(cachedPathTypeNames.has(valueId))return cachedPathTypeNames.get(valueId);
+    const res=await postGwtRpc(page,buildMappedRequest(base,wire,`SELECT v.picklistValueId AS id, v.name AS name FROM SpPicklistValue AS v WHERE v.picklistValueId = ${id(valueId)}`,5));
+    if(res.status!==200)throw new GwtDtoUnsupportedError('path-picklist-read-failed');
+    const decoded=decodeMappedResponse(res.body);
+    if(decoded.total!==1||decoded.rows.length!==1||decoded.rows[0].id!==valueId||typeof decoded.rows[0].name!=='string'||!decoded.rows[0].name)throw new GwtDtoUnsupportedError('path-picklist-value-missing');
+    cachedPathTypeNames.set(valueId,decoded.rows[0].name);
+    return decoded.rows[0].name;
+  };
   const getTimezone=async()=>{if(!cachedTimezone)cachedTimezone=await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone);return cachedTimezone;};
   const readFundCodes=async wire=>{
     ensureCache(wire);
@@ -98,7 +110,12 @@ export function createServiceUi({page}) {
       try{cachedServicePicklists=decodeGwtPicklistData(plRes.body);}catch(err){throw new GwtDtoUnsupportedError('service-picklists-decode:'+err.message);}
     }
     const decoded=decodeServiceSnapshot(svcRes.body,context,cachedServicePicklists,await getTimezone());
-    decoded.snapshot.fundingSources=await readStoredFunding(wire,decoded.groupId);
+    const [fundingSources,pathTypeName]=await Promise.all([
+      readStoredFunding(wire,decoded.groupId),
+      decoded.pathServiceTypeId!==null?resolvePathTypeName(wire,decoded.pathServiceTypeId):Promise.resolve(null),
+    ]);
+    decoded.snapshot.fundingSources=fundingSources;
+    if(pathTypeName)decoded.snapshot.pathInformation={typeOfPathFundedService:pathTypeName};
     return {...decoded,serviceBody:svcRes.body,picklists:cachedServicePicklists};
   };
   const exit=async()=>{if(await page.locator('[id="ServiceView.exit"]').isVisible()){await page.locator('[id="ServiceView.exit"]').click();await page.locator('[id="ServiceView.exit"]').waitFor({state:'hidden'});await ready();}};
@@ -160,17 +177,24 @@ export function createServiceUi({page}) {
       return {needStatus:field('Need Status'),needOutcome:field('Outcome of Need'),serviceStart:date('Start Date'),serviceEnd:date('End Date'),financialAssistancePeriod:{start:date('SSVF Financial Assistance Start Date'),end:date('SSVF Financial Assistance End Date')},timezone:Intl.DateTimeFormat().resolvedOptions().timeZone};
     });
     values.ssvfInformation=await readSsvfInformation(page);
-    await expandFunds();
-    values.fundingSources=await page.locator('[id^="SpFundingSourcesPanel.addFundingSource-"]').evaluate(button=>{
-      let panel=button.parentElement;while(panel&&!panel.innerText.includes('Client Co-Pay'))panel=panel.parentElement;
-      if(!panel)throw Error('Funding panel not found');const rows=[];
-      for(const link of panel.querySelectorAll('a')){
-        let row=link.closest('tr');while(row&&!row.querySelector('input.sp5-textbox'))row=row.parentElement.closest('tr');
-        if(!row)throw Error('Funding amount not found');const inputs=[...row.querySelectorAll('input.sp5-textbox')];
-        if(inputs.length!==1)throw Error('Ambiguous funding amount');rows.push({name:link.textContent,amount:Number(inputs[0].value.replace(/,/g,''))});
-      }
-      return rows;
-    });
+    const pathInfo=await readPathInformation(page);
+    if(Object.keys(pathInfo).length)values.pathInformation=pathInfo;
+    const hasFundsPanel=await page.getByTitle('Expand Apply Funds for Service Panel',{exact:true}).isVisible().catch(()=>false)||await page.locator('[id^="SpFundingSourcesPanel.addFundingSource-"]').isVisible().catch(()=>false);
+    if(hasFundsPanel){
+      await expandFunds();
+      values.fundingSources=await page.locator('[id^="SpFundingSourcesPanel.addFundingSource-"]').evaluate(button=>{
+        let panel=button.parentElement;while(panel&&!panel.innerText.includes('Client Co-Pay'))panel=panel.parentElement;
+        if(!panel)throw Error('Funding panel not found');const rows=[];
+        for(const link of panel.querySelectorAll('a')){
+          let row=link.closest('tr');while(row&&!row.querySelector('input.sp5-textbox'))row=row.parentElement.closest('tr');
+          if(!row)throw Error('Funding amount not found');const inputs=[...row.querySelectorAll('input.sp5-textbox')];
+          if(inputs.length!==1)throw Error('Ambiguous funding amount');rows.push({name:link.textContent,amount:Number(inputs[0].value.replace(/,/g,''))});
+        }
+        return rows;
+      });
+    }else{
+      values.fundingSources=[];
+    }
     const strings=[base,readWire.policy,'com.bowmansystems.sp5.core.client.services.GenericService','getMappedResults','java.lang.String/2004016611','java.util.HashMap/1797211028','I','Z',`SELECT f.needServiceGroupFundId AS allocationId, f.fundId AS fundId, f.fundCycleId AS fundCycleId, f.fund.name AS name, f.amount AS amount FROM SpNeedServiceGroupFund AS f WHERE f.needServiceGroupId = ${id(groupId)} AND f.active = true`];
     const result=await page.evaluate(async w=>{const r=await fetch(w.url,{method:'POST',headers:w.headers,body:w.body,credentials:'same-origin',redirect:'error',signal:AbortSignal.timeout(30000)});return {status:r.status,body:await r.text()};},{url:base+'service/MetaQueryService',headers:readWire.headers,body:['7','0',9,...strings,1,2,3,4,5,5,6,7,7,8,9,0,0,1001,1,''].join('|')});
     if(result.status!==200)throw Error('Stored funding read failed');const stored=decodeMappedResponse(result.body);
@@ -178,7 +202,7 @@ export function createServiceUi({page}) {
     for(const f of stored.rows){id(f.allocationId);id(f.fundId);id(f.fundCycleId);if(values.fundingSources.filter(s=>s.name===f.name&&s.amount===f.amount).length!==1)throw Error('Stored funding differs from UI');}
     values.fundingSources=stored.rows;return values;
   };
-  const matches=(snapshot,expected)=>snapshot.needStatus==='Closed'&&snapshot.needOutcome==='Fully Met'&&Object.entries(expected.ssvfInformation??{}).every(([key,value])=>snapshot.ssvfInformation?.[key]===value)&&(!expected.financialAssistancePeriod||['start','end'].every(k=>Date.parse(snapshot.financialAssistancePeriod[k])===Date.parse(expected.financialAssistancePeriod[k])))&&expected.fundingSources.length===snapshot.fundingSources.length&&expected.fundingSources.every(f=>snapshot.fundingSources.filter(s=>s.fundId===f.fundId&&s.fundCycleId===f.fundCycleId&&s.name===f.name&&s.amount===f.amount).length===1);
+  const matches=(snapshot,expected)=>snapshot.needStatus==='Closed'&&snapshot.needOutcome==='Fully Met'&&Object.entries(expected.ssvfInformation??{}).every(([key,value])=>snapshot.ssvfInformation?.[key]===value)&&Object.entries(expected.pathInformation??{}).every(([key,value])=>snapshot.pathInformation?.[key]===value)&&(!expected.financialAssistancePeriod||['start','end'].every(k=>Date.parse(snapshot.financialAssistancePeriod[k])===Date.parse(expected.financialAssistancePeriod[k])))&&expected.fundingSources.length===snapshot.fundingSources.length&&expected.fundingSources.every(f=>snapshot.fundingSources.filter(s=>s.fundId===f.fundId&&s.fundCycleId===f.fundCycleId&&s.name===f.name&&s.amount===f.amount).length===1);
   const searchFunds=async()=>{
     await expandFunds();
     const responsePromise=page.waitForResponse(r=>r.url()===base+'service/MetaQueryService'&&r.request().postData()?.includes('SELECT SpFundCycleBalanceView.name AS name'));
@@ -223,8 +247,12 @@ export function createServiceUi({page}) {
   const inspect=context=>withPageLock(page,async()=>{
     const wire=getSessionWire(page,base);
     if(wire){
-      try{return (await inspectFast(context,wire)).snapshot;}
-      catch(err){if(!(err instanceof GwtDtoUnsupportedError))throw err;}
+      try{
+        const result=await inspectFast(context,wire);
+        lastInspect={policy:wire.policy,key:inspectKey(context),at:Date.now(),data:result};
+        return result.snapshot;
+      }
+      catch(err){lastInspect=undefined;if(!(err instanceof GwtDtoUnsupportedError))throw err;}
     }
     await open(context);try{return await read();}finally{await exit();}
   });
@@ -233,7 +261,16 @@ export function createServiceUi({page}) {
     for(const [part,value]of Object.entries(parts)){const field=page.getByLabel(prefix+' '+part,{exact:true});if(['Month','Day','Year'].includes(part)){await field.fill(value);await field.press('Tab');}else await field.selectOption(value);}
   };
   const completeFast=async(context,expected,beforeSave,wire)=>{
-    const current=await inspectFast(context,wire);
+    const ctxKey=inspectKey(context);
+    let current;
+    if(lastInspect&&lastInspect.policy===wire.policy&&lastInspect.key===ctxKey&&Date.now()-lastInspect.at<5000){
+      current=lastInspect.data;
+      lastInspect=undefined;
+      await assertReady();
+    }else{
+      lastInspect=undefined;
+      current=await inspectFast(context,wire);
+    }
     if(matches(current.snapshot,expected))return current.snapshot;
     if(current.snapshot.fundingSources.length)throw Error('Existing funding differs; manual reconciliation required');
     const findPicklistId=(listCode,itemCode,itemName)=>{
