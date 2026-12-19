@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.0 - 2026-12-19
+
+- Add `createSubassessmentUi` and `SubassessmentUiError` to `@choiceapps/communityservices-sdk/browser` for nav-free direct GWT-RPC subassessment end-date updates (`AssessmentDataService.addClientRecordsetAnswers`), updating only the target end-date cell without opening client charts, tabs, or dialogs while leaving all other answers on the recordset untouched.
+
 ## 0.24.4 - 2026-12-18
 
 - Allow `createEnrollmentWorkflow` discovery, entry, and exit workflows to proceed when a provider has no default interim assessment configured (`resolution: 'unset'`, such as eligibility or pre-screen providers), while continuing to fail closed with `program assessment default unresolved` if `createInterim` / `createHouseholdInterim` is invoked.

@@ -54,3 +54,4 @@ export {createRaceEthnicity,RaceEthnicityError} from './race-ethnicity.mjs';
 
 export * from './business-objects.mjs';
 export {createSessionMode,SessionModeError} from './session-mode.mjs';
+export {createSubassessmentUi,SubassessmentUiError} from './subassessment-ui.mjs';

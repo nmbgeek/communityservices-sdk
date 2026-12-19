@@ -37,7 +37,9 @@ export function attachSessionWire(page,moduleBaseUrl) {
   return existing.detach;
  }
  const prefix=moduleBaseUrl+'service/';
- const state={generation:sessionGeneration(page),wire:undefined,moduleBaseUrl};
+ const gen=sessionGeneration(page);
+ const inheritedWire=existing?.wire&&existing.moduleBaseUrl===moduleBaseUrl&&existing.generation===gen?existing.wire:undefined;
+ const state={generation:gen,wire:inheritedWire,moduleBaseUrl};
  const listener=request=>{
   if(!request.url().startsWith(prefix))return;
   const body=request.postData();

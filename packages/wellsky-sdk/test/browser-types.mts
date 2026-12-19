@@ -135,3 +135,10 @@ void sessionMode.clearEnterDataAs();
 void sessionMode.withContext({shadow:{username:'synthetic'},enterDataAs:{providerId:1}},async active=>active.enterDataAsProvider);
 const modeErr=new SessionModeError('ENTER_DATA_AS_UNAVAILABLE','unavailable');
 void modeErr.code;
+
+import {createSubassessmentUi,SubassessmentUiError,type SubassessmentEndDateResult} from '../browser/index.mjs';
+const subUi=createSubassessmentUi({page:session.page});
+const hasSubWire:boolean=subUi.hasWire();
+const subRes:Promise<SubassessmentEndDateResult>=subUi.setEndDate({clientId:1,recordsetId:10,endDateQuestionId:842,endDate:'2026-12-18'});
+const subErr=new SubassessmentUiError('WIRE_UNAVAILABLE','no wire');
+void hasSubWire;void subRes;void subErr.code;
