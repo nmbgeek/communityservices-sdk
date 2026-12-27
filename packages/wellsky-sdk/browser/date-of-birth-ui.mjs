@@ -3,6 +3,14 @@ import {withPageLock} from './page-lock.mjs';
 import {validateBirthDate} from './date-of-birth.mjs';
 import {buildServiceRpcRequest,decodeGwtDate,getSessionWire,postGwtRpc} from './gwt-wire.mjs';
 
+/** Caller has verified the active client's Summary tab under the page lock. */
+export async function readSummaryBirthDate(page){
+ const text=await page.getByText('Date of Birth',{exact:true}).evaluate(e=>e.closest('td').nextElementSibling.innerText.trim());
+ if(!text)return null;
+ const m=/^(\d{2})\/(\d{2})\/(\d{4})(?: \(Age \d+\))?$/.exec(text);
+ if(!m)throw Error('Unexpected Summary DOB format');return validateBirthDate(`${m[3]}-${m[1]}-${m[2]}`);
+}
+
 /** UI verification plus correction of DOB at an existing enrollment's entry date. */
 export function createDateOfBirthUi({page}){
  const connection=pageConnection(page),base=connection.moduleBaseUrl;
@@ -36,10 +44,7 @@ export function createDateOfBirthUi({page}){
    return validateBirthDate(rendered);
   }
   await navigate(clientId);
-  const text=await page.getByText('Date of Birth',{exact:true}).evaluate(e=>e.closest('td').nextElementSibling.innerText.trim());
-  if(!text)return null;
-  const m=/^(\d{2})\/(\d{2})\/(\d{4})(?: \(Age \d+\))?$/.exec(text);
-  if(!m)throw Error('Unexpected Summary DOB format');return validateBirthDate(`${m[3]}-${m[1]}-${m[2]}`);
+  return readSummaryBirthDate(page);
  });
  const correctAtEntry=input=>withPageLock(page,async()=>{
   const {clientId,entry,dateOfBirth,effectiveDate,expectedDateOfBirth,beforeSave}=input;

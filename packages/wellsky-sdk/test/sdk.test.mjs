@@ -79,7 +79,7 @@ for (const Client of [WellSkyClient, V2Client]) {
     const calls = [];
     const client = new Client({ ...options, auth: { kind: 'credentials', username: 'user', password: 'secret' }, fetch: async (url, init) => {
       calls.push({ url: String(url), body: init.body });
-      return json(String(url).endsWith('/SetAuthKey') ? { token: token() } : {});
+      return json(String(url).endsWith('/CreateAuthKey') ? { token: token() } : {});
     } });
     const body = { username: 'user', password: 'secret', client_id: 123 };
     for (const fileData of [new Blob([new Uint8Array(10_000_001)]), new File([new Uint8Array(10_000_001)], 'private-name.txt')]) {
@@ -124,7 +124,7 @@ test('read refresh occurs once; concurrent 401s share the new token', async () =
   let reads = 0;
   const old = token('old'); const fresh = token('new');
   const client = new WellSkyClient({ ...options, auth: { kind: 'credentials', username: 'user', password: 'secret' }, fetch: async (url, init) => {
-    if (String(url).endsWith('/SetAuthKey')) { mints++; await new Promise(r => setTimeout(r, 5)); return json({ token: mints === 1 ? old : fresh }); }
+    if (String(url).endsWith('/CreateAuthKey')) { mints++; await new Promise(r => setTimeout(r, 5)); return json({ token: mints === 1 ? old : fresh }); }
     reads++;
     if (init.headers.get('Authorization') === `Bearer ${old}`) { await new Promise(r => setTimeout(r, 15)); return json({}, 401); }
     return json([]);
@@ -137,7 +137,7 @@ test('read refresh occurs once; concurrent 401s share the new token', async () =
 test('repeated 401 stops after one refresh; 403 never remints', async () => {
   for (const status of [401, 403]) {
     let mints = 0; let reads = 0;
-    const client = new WellSkyClient({ ...options, auth: { kind: 'credentials', username: 'user', password: 'secret' }, fetch: async url => String(url).endsWith('/SetAuthKey') ? (mints++, json({ token: token(String(mints)) })) : (reads++, json({}, status)) });
+    const client = new WellSkyClient({ ...options, auth: { kind: 'credentials', username: 'user', password: 'secret' }, fetch: async url => String(url).endsWith('/CreateAuthKey') ? (mints++, json({ token: token(String(mints)) })) : (reads++, json({}, status)) });
     await assert.rejects(client.clients.list(), e => e.status === status);
     assert.equal(mints, status === 401 ? 2 : 1);
     assert.equal(reads, status === 401 ? 2 : 1);
@@ -184,7 +184,7 @@ test('expired tokens are rejected; soon-expiring tokens refresh before reuse', a
 test('auth failures are sanitized and failed in-flight mint can be retried by the caller', async () => {
   let attempts = 0;
   const client = new WellSkyClient({ ...options, auth: { kind: 'credentials', username: 'user', password: 'private-password' }, fetch: async url => {
-    if (String(url).endsWith('/SetAuthKey')) return ++attempts === 1 ? json({ token: 'private-password' }, 401) : json({ token: token() });
+    if (String(url).endsWith('/CreateAuthKey')) return ++attempts === 1 ? json({ token: 'private-password' }, 401) : json({ token: token() });
     return json([]);
   } });
   await assert.rejects(client.clients.list(), e => { assert.ok(e instanceof WellSkyError); assert.equal(JSON.stringify(e).includes('private-password'), false); return e.status === 401; });
@@ -356,3 +356,37 @@ test('CommonJS entry points expose both clients', () => {
   assert.equal(require('../dist/cjs/v2.js').apiVersion, '2.0');
   assert.equal(require('../dist/cjs/v3.js').apiVersion, '3.0');
 });
+
+for (const format of ['esm','cjs']) for (const version of ['v2','v3']) {
+  const entry = '../dist/' + format + '/' + version + '.js';
+  const {WellSkyClient: Client, apiVersion} = format === 'esm' ? await import(entry) : createRequire(import.meta.url)(entry);
+  const root = 'https://csapi.wellsky.com/client-api-prod';
+  const auth = {kind:'credentials', username:'private-user', password:'private-password'};
+  test(format + ' ' + version + ' login and bounded refresh use only CreateAuthKey',async()=>{
+    const requests=[];
+    const client=new Client({...options, auth, fetch:async(url,init)=>{
+      requests.push([String(url),init.method,init.headers.get('x-tenant'),init.headers.get('x-version')]);
+      return init.method==='POST' ? json({token:token(String(requests.length))}) : json({},401);
+    }});
+    await assert.rejects(client.clients.get({path:{clientId:1}}),{status:401});
+    assert.deepEqual(requests,[1,2].flatMap(()=>[
+      [root+'/apitoapiauthentication/CreateAuthKey','POST',options.tenant,apiVersion],
+      [root+'/clients/1','GET',options.tenant,apiVersion],
+    ]));
+  });
+  test(format + ' ' + version + ' login failures cannot leak bodies or trigger a second route',async()=>{
+    for(const baseUrl of [root+'/', 'https://custom.invalid/client-api-prod']) {
+      const requests=[], events=[];
+      const client=new Client({...options,auth,baseUrl,captureErrorBody:true,logger:event=>events.push(event),fetch:async url=>{
+        requests.push(String(url));return json({...auth,token:'private-token'},500);
+      }});
+      await assert.rejects(client.clients.get({path:{clientId:1}}),error=>{
+        assert.equal(error.status,500);
+        assert.equal(error.responseBody,undefined);
+        assert.doesNotMatch(JSON.stringify([events,error]),/private-/);
+        return true;
+      });
+      assert.deepEqual(requests,[baseUrl.startsWith(root) ? root+'/apitoapiauthentication/CreateAuthKey' : baseUrl+'/authentication/SetAuthKey']);
+    }
+  });
+}

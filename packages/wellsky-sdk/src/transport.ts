@@ -14,6 +14,10 @@ interface Arguments extends RequestOptions {
   body?: unknown;
 }
 const retryStatuses = new Set([408, 429, 500, 502, 503, 504]);
+const defaultApi = "https://csapi.wellsky.com/client-api-prod";
+const apiLogin = "/apitoapiauthentication/CreateAuthKey";
+const legacyLogin = "/authentication/SetAuthKey";
+const loginOperations = new Set([`POST ${apiLogin}`, `POST ${legacyLogin}`]);
 
 function positiveInteger(value: number, name: string, minimum = 1): number {
   if (!Number.isSafeInteger(value) || value < minimum) throw new TypeError(`${name} must be an integer >= ${minimum}`);
@@ -81,7 +85,7 @@ export class Transport {
   constructor(options: ClientOptions, version: string, schemas: SchemaRegistry) {
     if (typeof window !== "undefined" || !("process" in globalThis)) throw new TypeError("WellSky SDK requires a server-side Node.js runtime");
     if (!options.tenant.trim() || /[\r\n]/.test(options.tenant)) throw new TypeError("tenant is required and must be a valid header value");
-    const url = new URL(options.baseUrl ?? "https://csclientapi.wellsky.com/client-api-prod");
+    const url = new URL(options.baseUrl ?? defaultApi);
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new TypeError("baseUrl must be an HTTP(S) URL without credentials, query, or fragment");
     if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new TypeError("Use HTTPS except for loopback testing");
     if (options.auth.kind === "credentials" && (!options.auth.username.trim() || !options.auth.password)) throw new TypeError("username and password are required");
@@ -166,7 +170,7 @@ export class Transport {
       const wait = retryAfter(response.headers);
       let responseBody: string | undefined;
       // Retain raw content only by explicit opt-in, never for authentication or throttling.
-      if (this.#captureErrorBody && operation !== "POST /authentication/SetAuthKey" && ![401, 403, 429].includes(response.status)) {
+      if (this.#captureErrorBody && !loginOperations.has(operation) && ![401, 403, 429].includes(response.status)) {
         try { responseBody = await response.text(); } catch { /* Keep the HTTP failure if diagnostic reading fails. */ }
       } else await response.body?.cancel();
       if (response.status === 429) throw new ThrottledError(operation, wait ?? this.#retryBase, response.status, requestId);
@@ -186,7 +190,8 @@ export class Transport {
   }
 
   async #mint(forceRefresh: boolean, shared: SharedAuthentication): Promise<string> {
-    const operation = "POST /authentication/SetAuthKey";
+    const authPath = this.#baseUrl === defaultApi ? apiLogin : legacyLogin;
+    const operation = `POST ${authPath}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new DOMException("Deadline exceeded", "TimeoutError")), this.#timeout);
     const signal = controller.signal;
@@ -202,7 +207,7 @@ export class Transport {
       else if (this.#auth.kind === "credentials") {
         const headers = this.#headers();
         headers.set("Content-Type", "application/json");
-        const response = await this.#send(`${this.#baseUrl}/authentication/SetAuthKey`, {
+        const response = await this.#send(`${this.#baseUrl}${authPath}`, {
           method: "POST", headers, body: JSON.stringify({ username: this.#auth.username, password: this.#auth.password }), signal, redirect: "error", cache: "no-store",
         }, operation, correlationId, 0);
         const result = await this.#read(response, operation);

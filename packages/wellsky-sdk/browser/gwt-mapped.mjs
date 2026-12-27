@@ -1,5 +1,5 @@
 // Decode only the observed mapped-read wire types. Never evaluate server JavaScript.
-export function decodeMappedResponse(body, expectedOffset) {
+export function decodeMappedResponse(body, expectedOffset, {verifyLastRow=false}={}) {
   if (!body.startsWith('//OK[') || body.length > 5_000_000) throw Error('GWT read failed');
   // GWT emits long tokens in single quotes. Leave ordinary JSON strings untouched,
   // including note text such as "selected 'No'" and escaped quotation marks.
@@ -42,5 +42,6 @@ export function decodeMappedResponse(body, expectedOffset) {
   // integers, then the boxed total. A zero firstRow is not a null object.
   const rows=object(),offset=integer(),lastRow=integer(),total=object();
   if(values.length||!Array.isArray(rows)||offset<0||lastRow < -1||expectedOffset!==undefined&&offset!==expectedOffset||!Number.isSafeInteger(total)||total<rows.length||offset+rows.length>total)throw Error('Incomplete mapped response');
+  if(verifyLastRow && lastRow !== offset + rows.length - 1)throw Error('Inconsistent mapped page bounds');
   return {rows,total};
 }

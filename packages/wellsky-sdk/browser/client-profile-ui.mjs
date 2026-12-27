@@ -33,14 +33,14 @@ function profileSaveState(form) {
  return false;
 }
 
-/** Fresh Client Record forms; Sex is saved by the UI's current GWT serializer. */
-export function createClientProfileUi({page}) {
+/** Internal form primitives. Caller holds the page lock through Cancel. */
+export function clientRecordForm(page) {
  const connection=pageConnection(page),base=connection.moduleBaseUrl;
  const ready=()=>page.waitForFunction(()=>!document.body.innerText.includes('Processing...')&&!document.body.innerText.includes('Loading...'),null,{timeout:30000});
  const dialog=()=>page.getByRole('dialog',{name:'Client Record',exact:true});
  const row=label=>dialog().getByText(label,{exact:true}).locator('xpath=ancestor::tr[.//input or .//select][1]');
  const cancel=async()=>{if(await dialog().isVisible()){await dialog().getByRole('button',{name:'Cancel',exact:true}).click();await dialog().waitFor({state:'hidden'});}};
- const open=async clientId=>{
+ const navigate=async clientId=>{
   id(clientId);if(new URL(page.url()).origin+new URL(page.url()).pathname!==base+'index.html')throw Error('Configured application page required');await ready();
   if(await page.locator('[role=dialog]:visible').count())throw Error('Close dialogs before profile workflow');
   // Leaving the client discards the cached model without reloading the authenticated app.
@@ -50,16 +50,24 @@ export function createClientProfileUi({page}) {
   }
   await page.goto(base+'index.html#loadClient;clientId='+clientId);
   await page.waitForFunction(clientId=>document.body.innerText.includes(`Client - (${clientId})`)&&!document.body.innerText.includes('Processing...')&&!document.body.innerText.includes('Loading...'),clientId,{timeout:30000});
+ };
+ const openRecord=async()=>{
   await page.getByRole('tab',{name:'Client Profile',exact:true}).click();await ready();
   await page.getByTitle('Edit Client Record',{exact:true}).click();await dialog().waitFor();await ready();
   await page.waitForFunction(()=>[...document.querySelectorAll('[role="dialog"] select')].length===4&&[...document.querySelectorAll('[role="dialog"] select')].every(e=>e.options.length>1),null,{timeout:30000});
  };
- const read=async()=>{
+ const read=async({visibleOnly=false}={})=>{
   const values={},choices={};
-  for(const [key,label] of Object.entries(nameLabels))values[key]=await dialog().getByLabel(label,{exact:true}).inputValue();
+  for(const [key,label] of Object.entries(nameLabels)){
+   const field=dialog().getByLabel(label,{exact:true});
+   if(visibleOnly&&!await field.isVisible())throw Error('Client name unavailable');
+   values[key]=await field.inputValue();
+  }
   for(const [key,label] of Object.entries(rowLabels)){
    const field=row(label).locator(key==='search_alias'||key==='socSecNo'?'input':'select');
+   if(visibleOnly&&await field.filter({visible:true}).count()!==(key==='socSecNo'?3:1))throw Error('Client field unavailable');
    if(key==='socSecNo'){
+    if(visibleOnly&&await field.evaluateAll(es=>es.some(e=>e.type==='password'||(getComputedStyle(e).webkitTextSecurity||'none')!=='none')))throw Error('Masked Client field');
     const parts=await field.evaluateAll(es=>es.map(e=>({value:e.value,maxLength:e.maxLength})));
     if(JSON.stringify(parts.map(p=>p.maxLength))!=='[3,2,4]')throw Error('SSN widget changed');values[key]=parts.map(p=>p.value).join('');
    }else{
@@ -69,6 +77,13 @@ export function createClientProfileUi({page}) {
   }
   return {values,choices};
  };
+ return {connection,base,ready,dialog,row,cancel,navigate,openRecord,read};
+}
+
+/** Fresh Client Record forms; Sex is saved by the UI's current GWT serializer. */
+export function createClientProfileUi({page}) {
+ const {connection,base,ready,dialog,row,cancel,navigate,openRecord,read}=clientRecordForm(page);
+ const open=async clientId=>{await navigate(clientId);await openRecord();};
  let cachedPicklistPolicy,cachedChoices,cachedPicklistBody;
  const inspectFast=async(clientId,wire)=>{
   id(clientId);if(new URL(page.url()).origin+new URL(page.url()).pathname!==base+'index.html')throw Error('Configured application page required');await ready();

@@ -199,11 +199,14 @@ test('observer failures cannot block, mutate or replay profile work',async()=>{
 });
 
 test('a pre-dispatch authentication failure differs from an unconfirmed Save click',async()=>{
- const f=fixture(),events=[];
- f.api.clients.update=async()=>{throw Object.assign(Error('private'),{operation:'POST /authentication/SetAuthKey',status:401});};
- await assert.rejects(f.helper(e=>events.push(e)).update(input()));
- assert.equal(events[0].reason,'REST_WRITE_NOT_SENT');assert.equal(events[0].writes.rest,'read-only');
- const g=fixture();events.length=0;
+ for(const operation of ['POST /authentication/SetAuthKey','POST /apitoapiauthentication/CreateAuthKey']){
+  const f=fixture(),events=[];
+  f.api.clients.update=async()=>{throw Object.assign(Error('private'),{operation,status:401});};
+  await assert.rejects(f.helper(e=>events.push(e)).update(input()));
+  assert.equal(events[0].reason,'REST_WRITE_NOT_SENT');assert.equal(events[0].writes.rest,'read-only');
+  assert.doesNotMatch(JSON.stringify(events),/private|AuthKey/);
+ }
+ const g=fixture(),events=[];
  g.ui.updateSex=async({beforeSave})=>{await beforeSave();throw Object.assign(Error('private'),{name:'TimeoutError'});};
  await assert.rejects(g.helper(e=>events.push(e)).update(input({sex:'Female'})));
  assert.equal(events.at(-1).writes.ui,'unknown');assert.equal(events.at(-1).firstFailure.dispatch,'unknown');

@@ -22,6 +22,7 @@ Then read [REST configuration](rest-client.md) for authentication and tenant con
 | Replace an existing assessment row and preserve provider visibility | [Standard replacement and mobile deactivation](assessments.md#replace-a-row-when-provider-visibility-matters) | Verify the new row and its answers before deactivating the original |
 | Create clients, manage households, and journal case plans | [Durable records](durable-records.md) | [Creation, membership, notes and recovery](../examples/durable-records.mts) |
 | Read clients, page results, or run generic bulk calls | [REST client](rest-client.md) | [REST usage](../examples/usage.ts) |
+| Review clients during a REST outage | [Browser reads](client-reads.md) | [Review-only routing](../examples/client-reads.mts) |
 | Inspect questions, resolve picklists, or encode answers | [Assessments](assessments.md) | [Program discovery](../examples/program-discovery.ts) |
 | Read verification rows at enrollment | [Assessment snapshots](assessments.md#read-verification-records-at-enrollment) | [Verification snapshot](../examples/verification-snapshot.ts) |
 | Update Client Record, Sex, or DOB | [Profiles](profiles.md) | [Helper signatures](reference.md#browser-helpers) |

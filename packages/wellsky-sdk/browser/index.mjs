@@ -32,6 +32,7 @@ export {createExitDeletion, createExitDeletionUi, ExitDeletionError} from './exi
 export {SessionInterruptedError} from './session-authentication.mjs';
 export {createClientProfile,validProfileNameCorrection,normalizeProfileAlias} from './client-profile.mjs';
 export {createClientProfileUi} from './client-profile-ui.mjs';
+export {createClientReadUi,ClientReadError} from './client-read-ui.mjs';
 export {createDateOfBirth,validateBirthDate} from './date-of-birth.mjs';
 export {createDateOfBirthUi} from './date-of-birth-ui.mjs';
 export {createHouseholds,getHouseholdOptions} from './households.mjs';

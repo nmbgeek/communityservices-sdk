@@ -10,6 +10,7 @@ Every file here ships with the package and imports the public `@choiceapps/commu
 | [shelter-inventory.mts](shelter-inventory.mts) | Discover unit lists and report beds, occupants, holds, overflow, and known or unknown vacancies | Exported functions; caller supplies a dedicated authenticated application page; each list is a separate snapshot |
 | [shelters.mts](shelters.mts) | Shelter mode discovery, household check-in/checkout, durable source keys | Exported functions; caller supplies beds, dates, assessment preparation, UI, and store; exercised against installed package |
 | [quickstart.mjs](quickstart.mjs) | Read a synthetic client through the real SDK transport | Run directly; no network or credentials |
+| [client-reads.mts](client-reads.mts) | Route eligible client reads to staff review during a REST outage | Caller supplies a dedicated signed-in page and explicit tenant. No writes. |
 | [durable-records.mts](durable-records.mts) | Client source mapping, household creation/later members, case plans, keyed goal notes, bulk recovery decisions | Exported functions; application supplies API, store, UI ports, and inputs |
 | [usage.ts](usage.ts) | REST clients, pagination, generic service operations | Exported functions; raw writes have no durable journal |
 | [verification-snapshot.ts](verification-snapshot.ts) | Read assessment records effective at enrollment | Exported function; caller supplies assessment context |

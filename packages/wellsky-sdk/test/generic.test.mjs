@@ -106,7 +106,7 @@ test('concurrency is shared across clients with the same tenant and transport', 
 test('token minting is single-flight across client instances', async () => {
   let mints = 0;
   const token = `e30.${Buffer.from(JSON.stringify({ tenant: 'synthetic', exp: 4e9 })).toString('base64url')}.sig`;
-  const fetch = async url => String(url).endsWith('/SetAuthKey') ? (mints++, new Response(JSON.stringify({ token }))) : new Response('[]');
+  const fetch = async url => String(url).endsWith('/CreateAuthKey') ? (mints++, new Response(JSON.stringify({ token }))) : new Response('[]');
   const auth = { kind: 'credentials', username: 'synthetic', password: 'synthetic-secret' };
   const a = new WellSkyClient({ ...config, fetch, auth });
   const b = new V2Client({ ...config, fetch, auth });

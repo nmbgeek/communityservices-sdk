@@ -9,7 +9,7 @@ import { createWellSkyClient, toItems } from '@choiceapps/communityservices-sdk'
 
 const client = createWellSkyClient({
   tenant: 'your-tenant',
-  baseUrl: 'https://csclientapi.wellsky.com/client-api-prod',
+  baseUrl: 'https://csapi.wellsky.com/client-api-prod',
   auth: { kind: 'credentials', username, password },
 });
 
@@ -20,7 +20,13 @@ Supply credentials from your server's secret store. The REST client reads no env
 
 `tenant` selects the system. All configured tenants support the same methods. Callers select the tenant through connection configuration and credentials.
 
-Authentication modes are `credentials`, a caller-managed static `token`, a `provider` with `getToken({ forceRefresh, signal })`, or `none` for explicitly unauthenticated operations. Automatic authentication uses `SetAuthKey` only. Matching clients share cached credentials and one in-flight mint; mints for different accounts are serialized. Opaque tokens without a usable JWT expiration are not reused between calls. Static-token lifecycle remains the caller's responsibility.
+Authentication modes are `credentials`, a caller-managed static `token`, a `provider` with `getToken({ forceRefresh, signal })`, or `none` for explicitly unauthenticated operations. Matching clients share cached credentials and one in-flight mint. Mints for different accounts are serialized. Opaque tokens without a usable JWT expiration are not reused between calls. Static-token lifecycle remains the caller's responsibility.
+
+## Migrate connection overrides
+
+V2 and V3 use the service root `https://csapi.wellsky.com/client-api-prod`. Omit the Swagger UI suffix `/index.html`. On this root, including an explicit trailing slash, initial credential login and refresh use `POST /apitoapiauthentication/CreateAuthKey`. Other roots keep `POST /authentication/SetAuthKey`. A failed login never sends credentials to a second endpoint. Both generated login methods remain available for explicit calls.
+
+After upgrading, remove any downstream URL or authentication rewrite for the replacement service. Remove an explicit retired `csclientapi.wellsky.com` override. Keep genuine custom deployment settings and check their login contract. Retain the same tenant, source keys and durable store. The old and new default roots share the existing tenant journal. Custom roots remain isolated. The browser application stays on `wscs.wellsky.com`.
 
 Detected mismatches in the `x-tenant` response header, supported tenant claims in JWTs, or top-level response tenant indicators fail closed. These checks detect mismatches; they do not cryptographically verify JWT signatures or establish a tenant when the server omits all indicators.
 

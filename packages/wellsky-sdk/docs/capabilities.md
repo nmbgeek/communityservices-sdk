@@ -9,6 +9,7 @@ The generated client covers the pinned V2/V3 Swagger operations. The following f
 | Task | Available path | Verified behavior and limit |
 | --- | --- | --- |
 | Typed REST requests | Root, `/v2`, `/v3` | Generated operation/model coverage with validation; server behavior still varies by endpoint |
+| Read clients during a REST outage | [`createClientReadUi`](client-reads.md) | Intercepted fixtures only. Bounded searches, visible identity and current household peers require review. No automatic decisions, assessment reads, enrollment reads or writes through this adapter. |
 | Questions and picklists | `api.assessments.getDefinition`, `api.questions`, `api.picklists` | Client-scoped reads, nested definitions, current options; no complete conditional engine or historical option catalog |
 | Programs | `readProgramCatalog` | Counted active/operational providers; includes organizations, not just enrollable programs; no permission/eligibility guarantee |
 | Program assessment defaults | `createProgramDiscovery` | Read-only admin UI/GWT discovery of entry/interim/exit defaults; requires administrative access |

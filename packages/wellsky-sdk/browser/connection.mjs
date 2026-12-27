@@ -1,7 +1,8 @@
 export const dashboardHashes = ['#mainPage', '#mainPage;'];
 const moduleSuffix = '/com.bowmansystems.sp5.core.ServicePoint/';
 const defaultOrigin = 'https://wscs.wellsky.com';
-const defaultApi = 'https://csclientapi.wellsky.com/client-api-prod';
+const defaultApi = 'https://csapi.wellsky.com/client-api-prod';
+const previousApi = 'https://csclientapi.wellsky.com/client-api-prod';
 const pages = new WeakMap();
 
 export function validateTenant(tenant) {
@@ -38,5 +39,5 @@ export function apiScope(api, ...adapters) {
     }
     const base = (api.baseUrl ?? defaultApi).replace(/\/$/, '');
     // Preserve existing journals on the default deployment, including uncertain writes.
-    return base === defaultApi ? tenant : JSON.stringify([base, tenant]);
+    return base === defaultApi || base === previousApi ? tenant : JSON.stringify([base, tenant]);
 }

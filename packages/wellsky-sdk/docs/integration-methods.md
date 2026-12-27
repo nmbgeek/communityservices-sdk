@@ -8,6 +8,8 @@ These choices apply to every configured tenant. The evidence summarized here was
 
 ## What each method means
 
+The opt-in [client review path](client-reads.md) combines counted GWT candidate IDs with visible Client Record and Summary fields. The Household tab checks the current-members service. This keeps outage reads independent of REST login and avoids trusting mapped profile values when the rendered form differs. Its synthetic fixtures do not establish equivalent provider visibility.
+
 | Method | What it does | Main tradeoff |
 | --- | --- | --- |
 | Public REST Client API | Uses the pinned V2 or V3 operations with REST authentication and typed request models | A documented operation can still have incomplete fields, surprising update semantics, or server errors |
