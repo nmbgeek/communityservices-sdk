@@ -31,6 +31,26 @@ test('rejected veteran input can be corrected under the same unreserved source k
 test('client source mapping survives replacement and rejects changed intent',async()=>{
  const f=fixture();await f.helper().create(input());assert.equal((await f.helper().create(input())).outcome,'already-present');assert.equal(f.writes(),1);assert.deepEqual(await f.helper().lookup('source-person-1'),{clientId:1,stage:'verified'});await assert.rejects(f.helper().create({...input(),body:{...input().body,firstName:'Changed'}}),e=>e.code==='SOURCE_ID_CONFLICT');
 });
+test('the replacement service resumes both verified and uncertain default journals only in the same tenant',async()=>{
+ for(const uncertain of [true,false]){
+  const f=fixture();
+  f.api.baseUrl='https://csclientapi.wellsky.com/client-api-prod';
+  if(uncertain)f.fault('after');
+  const submit=()=>f.helper().create(input());
+  if(uncertain)await assert.rejects(submit(),{code:'CLIENT_CREATE_UNCERTAIN'});
+  else await submit();
+  f.api.baseUrl='https://csapi.wellsky.com/client-api-prod/';
+  f.fault(undefined);
+  if(uncertain)await assert.rejects(submit(),{code:'CLIENT_CREATE_UNCERTAIN'});
+  else assert.equal((await submit()).outcome,'already-present');
+  assert.equal(f.writes(),1);
+  f.api.tenant='different-tenant';
+  assert.equal(await f.helper().lookup(input().sourceId),null);
+  f.api.tenant=testTenant;
+  f.api.baseUrl='https://custom.invalid/client-api-prod';
+  assert.equal(await f.helper().lookup(input().sourceId),null);
+ }
+});
 test('matching names flag candidates without merging; explicit distinct creation gets its own ID',async()=>{
  const f=fixture();await f.helper().create(input());await assert.rejects(f.helper().create({...input(),sourceId:'second'}),e=>e.code==='POSSIBLE_DUPLICATE'&&e.candidateClientIds[0]===1);assert.equal(f.writes(),1);assert.equal((await f.helper().create({...input(),sourceId:'second',allowDistinctClient:true})).clientId,2);
 });
@@ -136,7 +156,7 @@ test('a 404 on authentication or an unknown operation cannot authorize a creatio
  await assert.rejects(helper.create(request),{code:'CLIENT_CREATE_UNCERTAIN'});
  [...f.entries.values()][0][0].attemptedAt=1;
  f.fault(undefined);
- for(const operation of ['POST /authentication/SetAuthKey',undefined]){
+ for(const operation of ['POST /authentication/SetAuthKey','POST /apitoapiauthentication/CreateAuthKey',undefined]){
   f.api.clients.list=async()=>{throw Object.assign(Error('missing'),{status:404,operation});};
   await assert.rejects(helper.create(request,missing),/duplicate check did not complete/);
   assert.equal(f.writes(),1);

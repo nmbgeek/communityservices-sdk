@@ -10,7 +10,7 @@ The root export selects V3. `/v2` and `/v3` fix their own `x-version` headers. O
 | --- | --- | --- |
 | `tenant` | Required | Explicit tenant identifier; read-only on the client |
 | `auth` | Required | One of the modes below |
-| `baseUrl` | `https://csclientapi.wellsky.com/client-api-prod` | The explicit tenant selects the system on this shared host |
+| `baseUrl` | `https://csapi.wellsky.com/client-api-prod` | The explicit tenant selects the system on this shared host |
 | `fetch` | Global `fetch` | Injectable transport for tests or routing |
 | `timeoutMs` | `30000` | Total request deadline, including authentication, queueing, backoff, and body reads |
 | `maxConcurrency` | `8` | Shared in-process scheduler for matching clients |
@@ -30,12 +30,12 @@ Matching tenant/base URL/transport clients share scheduling state and must use c
 
 | `auth.kind` | Required fields | Lifecycle |
 | --- | --- | --- |
-| `credentials` | `username`, `password` | Automatic `SetAuthKey`; matching credentials share cache and in-flight mint |
+| `credentials` | `username`, `password` | Automatic `CreateAuthKey` on the default service, `SetAuthKey` on custom roots. Matching credentials share cached tokens and in-flight login. |
 | `token` | `token` | Caller owns expiry and replacement |
 | `provider` | `getToken({forceRefresh, signal})` | Caller returns a token; honors cancellation and refresh requests |
 | `none` | None | Only for deliberately unauthenticated operations or synthetic tests |
 
-REST authentication does not read `.env`. A GET can refresh authentication once after 401. A write is not replayed after 401. Mint failures return to the caller. Token minting can affect other processes using that account; keep token lifecycle coordinated in your application.
+REST authentication does not read `.env`. A GET can refresh authentication once after 401. A write is never replayed after 401. Login failures return to the caller without trying another route. Token minting can affect other processes using that account. Keep token lifecycle coordinated in your application. See [migrating connection overrides](rest-client.md#migrate-connection-overrides).
 
 ## Per-request controls
 

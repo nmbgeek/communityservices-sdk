@@ -14,6 +14,12 @@ There is no universal force-retry, journal reset, or safe timeout after which an
 
 Successful adoption of an existing record also needs its journal. Retain it even when the result was `already-present` and no server write occurred. Missing previously observed GWT membership/reviews, changed attachment IDs, and changed service/need IDs require review rather than automatic recreation or replacement. Matching text, dates or file bytes alone does not override a saved identity.
 
+## Client API connectivity
+
+Verify the [service root and credential route](rest-client.md#migrate-connection-overrides) first. Track DNS, TCP, TLS and HTTP separately. A TCP timeout before login supplies no HTTP status or client results. A reachable portal alone does not establish signed-in access. Keep dependent jobs held and use [read-only browser review](client-reads.md) only where authorized.
+
+`npm run specs:check` compares both upstream Swagger documents with the pinned inputs. An unavailable comparison leaves drift unknown. On drift, review the actual operations and schemas before changing snapshots, retrieval dates, source URLs or checksums and regenerating. The pinned provenance describes the original retrieval.
+
 ## Diagnose the failure
 
 | Signal | Meaning | Next action |
@@ -65,7 +71,7 @@ Pending 0.5.0 corrections may have no saved `failure` kind or status. Keep your 
 
 ## Inspect an upstream error privately
 
-By default the transport discards HTTP error bodies because they can contain client data or credentials. For a controlled diagnostic session, construct `WellSkyClient` with `captureErrorBody: true`. An `UpstreamError` then exposes `responseBody` and `responseBodyTruncated`. The body is capped at 16,384 characters, retained in memory, and excluded from the error's enumerable properties, JSON serialization, and transport hooks/logger events. HTTP 401, 403, 429 and SetAuthKey authentication responses are excluded even with capture enabled. Raw bodies can still contain private information; inspect them through an access-controlled debugger or application diagnostic sink, not ordinary logs.
+By default the transport discards HTTP error bodies because they can contain client data or credentials. For a controlled diagnostic session, construct `WellSkyClient` with `captureErrorBody: true`. An `UpstreamError` then exposes `responseBody` and `responseBodyTruncated`. The body is capped at 16,384 characters, retained in memory, and excluded from the error's enumerable properties, JSON serialization, and transport hooks/logger events. HTTP 401, 403, 429 and authentication responses from both `SetAuthKey` and `CreateAuthKey` are excluded even with capture enabled. Raw bodies can still contain private information; inspect them through an access-controlled debugger or application diagnostic sink, not ordinary logs.
 
 For an enrollment write that fails and cannot be verified, `EnrollmentWorkflowError.step` identifies the durable stage and `cause` preserves the original write error. If the post-write reconciliation read also fails, `cause` is an `AggregateError` containing the write and read errors. Causes and response bodies are not written to the durable journal and are not recoverable from a later process or retry. A write that verifies successfully remains successful even if its response reported failure.
 

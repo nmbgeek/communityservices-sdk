@@ -32,7 +32,7 @@ for (const tenant of ['tenant-a', 'tenant-b', 'another-tenant']) {
             assert.equal(new URL(url).pathname, '/client-api-prod/clients/1');
             return new Response('[{"clientId":1}]');
         }});
-        assert.equal(client.baseUrl, 'https://csclientapi.wellsky.com/client-api-prod');
+        assert.equal(client.baseUrl, 'https://csapi.wellsky.com/client-api-prod');
         assert.deepEqual(await client.clients.get({path: {clientId: 1}}), [{clientId: 1}]);
         assert.equal(calls, 1);
     });

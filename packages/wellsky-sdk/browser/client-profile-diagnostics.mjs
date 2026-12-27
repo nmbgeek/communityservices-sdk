@@ -35,7 +35,8 @@ function errorDetails(error,transport){
 
 export function classifyProfilePut(error){
  const status=httpStatus(error?.status);
- if(error?.operation==='POST /authentication/SetAuthKey'||['cooldown','validation'].includes(error?.kind)){
+ if(['POST /authentication/SetAuthKey','POST /apitoapiauthentication/CreateAuthKey'].includes(error?.operation)||
+    ['cooldown','validation'].includes(error?.kind)){
   return {dispatch:'read-only',reason:'REST_WRITE_NOT_SENT'};
  }
  if(status>=400&&status<500&&status!==408)return {dispatch:'dispatched',reason:'REST_WRITE_REJECTED'};

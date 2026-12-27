@@ -141,28 +141,32 @@ export function decodeGwtDate(body) {
 
 /** Decode HouseholdService.getCurrentClientHouseholds(clientId, true) LinkedHashMap response.
  * Validates the root LinkedHashMap, entry count, and HouseholdRelationshipInfo member labels. */
-export function decodeGwtHouseholdClientIds(body,targetClientId) {
+export function decodeGwtHouseholdClientIds(body,targetClientId,{strict=false}={}) {
  const {values,strings}=parseGwtResponse(body);
  if(!values.length)throw Error('Invalid household response');
  const rootTag=values[values.length-1];
  if(!Number.isSafeInteger(rootTag)||rootTag<1||!strings[rootTag-1]?.startsWith('java.util.LinkedHashMap/'))throw Error('Invalid household map response');
  // Empty LinkedHashMap: //OK[0,0,1,["java.util.LinkedHashMap/..."],0,7] -> values = [0, 0, 1]
- if(values.length===3&&values[0]===0&&values[1]===0&&values[2]===1){
+ if(values.length===3&&values[0]===0&&values[1]===0&&values[2]===1&&(!strict||strings.length===1)){
   return {hasHouseholds:false,clientIds:[targetClientId]};
  }
  // LinkedHashMap serializes: rootTag (at end), accessOrderFlag (0 or 1), entryCount (values[len-3])
  const entryCount=values[values.length-3];
  if(!Number.isSafeInteger(entryCount)||entryCount<0)throw Error('Invalid household map count');
+ if(strict&&(!entryCount||![0,1].includes(values.at(-2))))throw Error('Unverified household map');
  if(entryCount===0)return {hasHouseholds:false,clientIds:[targetClientId]};
  const infoTag=strings.findIndex(s=>s.startsWith('com.bowmansystems.sp5.core.client.dto.HouseholdRelationshipInfo/'))+1;
  if(!infoTag)throw Error('Missing HouseholdRelationshipInfo in household response');
- const ids=new Set([targetClientId]);
+ const ids=new Set(strict?[]:[targetClientId]);
  let foundInfo=0;
  // Each HouseholdRelationshipInfo appears in the reverse stream as [..., labelStringIdx, infoTag].
- for(let i=values.length-1;i>=1;i--){
+ for(let i=values.length-(strict?4:1);i>=1;i--){
   if(values[i]!==infoTag)continue;
   const labelIdx=values[i-1];
-  if(!Number.isSafeInteger(labelIdx)||labelIdx<1||labelIdx>strings.length)continue;
+  if(!Number.isSafeInteger(labelIdx)||labelIdx<1||labelIdx>strings.length){
+   if(strict)throw Error('Invalid household label');
+   continue;
+  }
   const label=strings[labelIdx-1];
   const match=/^\((\d+)\)\s/.exec(label);
   if(match){
@@ -170,7 +174,12 @@ export function decodeGwtHouseholdClientIds(body,targetClientId) {
    if(!Number.isSafeInteger(cid)||cid<=0)throw Error('Invalid household member client ID');
    ids.add(cid);
    foundInfo++;
-  }
+   if(strict)i--;
+  }else if(strict)throw Error('Unrecognized household member');
+ }
+ if(strict){
+  const omitted=strings.some(s=>{const label=/^\((\d+)\)\s/.exec(s);return label&&!ids.has(Number(label[1]));});
+  if(omitted||!ids.has(targetClientId)||foundInfo<entryCount||values[0]===infoTag)throw Error('Incomplete household map');
  }
  if(!foundInfo)throw Error('Incomplete household member response');
  return {hasHouseholds:true,clientIds:[...ids].sort((a,b)=>a-b)};

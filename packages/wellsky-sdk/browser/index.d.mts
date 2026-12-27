@@ -124,6 +124,7 @@ export * from './exit-deletion.mjs';
 
 export class SessionInterruptedError extends Error {readonly code:'SESSION_INTERRUPTED';readonly authenticationSignal?:SessionAuthenticationSignal;readonly reauthenticated:boolean;readonly status?:number;readonly authenticationStatus?:number;readonly step?:string;readonly reauthenticationCause?:unknown;constructor(reauthenticated:boolean,options?:ErrorOptions&{authenticationSignal?:SessionAuthenticationSignal;authenticationStatus?:number;reauthenticationCause?:unknown});}
 export * from './client-profile.mjs';
+export * from './client-read-ui.mjs';
 export * from './date-of-birth.mjs';
 export * from './households.mjs';
 export * from './client-creation.mjs';
