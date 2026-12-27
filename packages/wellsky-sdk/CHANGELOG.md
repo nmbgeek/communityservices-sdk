@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.26.0 - 2026-12-27
 
 - Add opt-in `createClientReadUi` for [review-only client searches, identity and current household reads](docs/client-reads.md) during a REST outage. Browser results always require review.
 - Move V2, V3 and read-only Swagger checks to `https://csapi.wellsky.com/client-api-prod`. Automatic credential login and refresh use `CreateAuthKey` there. [Remove downstream rewrites](docs/rest-client.md#migrate-connection-overrides) and retain default tenant journals. Custom roots keep `SetAuthKey`. Both login routes discard error bodies.
